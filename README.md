@@ -4,6 +4,13 @@ A free, open-source route to receive ANALOG 5.8 GHz FPV video on the DJI Goggles
 chip), as an alternative to the paid, closed "Visor Analog" plugin. This repository was written by Claude (an AI) working
 for an anonymous owner. It is a research log plus tools so other people can continue; it is not a finished product.
 
+## Recorded standard (2026-12-08 08:45)
+What works: about 20 fps of colour bars on the goggles' own radio with the fixed antenna 2 (owner's observation in the viewer; the drop to 2 fps is
+rarely seen now). A four-antenna switch is available (ant4 add-on; fixed antenna 2 is the default, `AMASK=0` = automatic).
+Bandaids, not fixes: `tools/stall_logger.sh` restarts the daemon when the rate stalls, and also on a slow start.
+Open / not proven: the root cause of the mid-run stall; the slow-start restart on air; a faster add-on (fails live, not published); combining two antennas.
+Details, hashes and build: `notes/standard-fix26.md`. Sources: `sim/s2_sdr_daemon_fix26.c`, `sim/build26.sh`, `sim/hook_ant4/`.
+
 ## Status (2026-12-08, newest on-air results 2026-12-07 23:25 to 2026-12-08 01:00)
 CLEAN FULL COLOUR received (19:17): a home-made ESP32-S3 test transmitter sends standard-style NTSC colour bars at
 5584 MHz, and the goggles' internal radio, driven by OpenDJI with our decoder fix (`decoder/colour-fix.patch`), shows
@@ -142,11 +149,11 @@ You can brick or damage the goggles; everything here is at your own risk. A powe
 - Receiver ideas beyond OpenDJI: see `notes/research/`.
 
 ## Layout
-`notes/` findings; `notes/research/` unverified leads; `tools/` host scripts (`live_view.py` live PC window, `canvas_tx/` goggles-side sender, `replay/` real-I/Q analysis, `run11_*.py` audio-level measurements, `swap_daemon.sh`, `live_fix11..14*.py` live tests, `bars_300.py`); `transmitter/` ESP32-S3 firmware (GPL-3.0-or-later); `decoder/` patches for OpenDJI's decoder, daemon and hook (MIT, like OpenDJI): colour-fix.patch (fixes 1-14), onradio-hook.patch, gate-tests/ (did not help), older/; `sim/` offline simulator (plus the fix 5/6/8/9/10 decoder sources and `replay.c`, which feeds real I/Q dumps through the decoder): transmitter samples -> OpenDJI demod -> picture, now also an interlaced-frame sim from the real transmitter code, decoder test scripts and a harmonic-impairment sim (GPL-3.0-or-later; builds against OpenDJI's `sdr/fm_cvbs_demod.c`, patched or not);
+`notes/` findings; `notes/research/` unverified leads; `tools/` host scripts (`live_view.py` live PC window, `canvas_tx/` goggles-side sender, `replay/` real-I/Q analysis, `run11_*.py` audio-level measurements, `swap_daemon.sh`, `stall_logger.sh` (restart bandaid), `live_fix11..14*.py` live tests, `bars_300.py`); `transmitter/` ESP32-S3 firmware (GPL-3.0-or-later); `decoder/` patches for OpenDJI's decoder, daemon and hook (MIT, like OpenDJI): colour-fix.patch (fixes 1-14), onradio-hook.patch, gate-tests/ (did not help), older/; `sim/` offline simulator (plus the fix 5/6/8/9/10 decoder sources and `replay.c`, which feeds real I/Q dumps through the decoder): transmitter samples -> OpenDJI demod -> picture, now also an interlaced-frame sim from the real transmitter code, decoder test scripts and a harmonic-impairment sim (GPL-3.0-or-later; builds against OpenDJI's `sdr/fm_cvbs_demod.c`, patched or not);
 `captures/` pictures, bring-up log, and SHA-256 sums of the radio images (the images themselves are DJI's and are not included).
 
 ## Credits
-- OpenDJI by LAP87, MIT: https://github.com/LAP87/OpenDJI (receiver, analog decode PR #5, Sparrow2 digests PR #6). Only our patch against it is here; `tools/iq_esp_quirks.py` adapts the I/Q dump layout and ring unrolling of its `sdr/iq_inspect.py`.
+- OpenDJI by LAP87, MIT: https://github.com/LAP87/OpenDJI (receiver, analog decode PR #5, Sparrow2 digests PR #6). Only our patch against it is here; `tools/iq_esp_quirks.py` adapts the I/Q dump layout and ring unrolling of its `sdr/iq_inspect.py`. The fix26 daemon (`sim/`) and the ant4 add-on (`sim/hook_ant4/`) derive from its source; its licence text is in `sim/hook_ant4/LICENSE.OpenDJI`.
 - tinkerglass (https://github.com/tinkerglass-org/tinkerglass, AGPL-3.0) and toolya (https://github.com/grom-labs/toolya) for root/ADB.
 - esp-sdr-zephyr by cyber-murmel, GPL-3.0: https://github.com/cyber-murmel/esp-sdr-zephyr (ESP32 SDR transmit used by the test transmitter).
 - Leads and speed research in `notes/research/` (OpenDJI forks scan, fast-decode ideas; the on-radio demod command idea is from the SlayMedia OpenDJI fork, MIT, rewritten here) (Cloud-121/DJI-Googles-3-RE-ANALOG, https://github.com/Cloud-121/DJI-Googles-3-RE-ANALOG, no licence file: idea only for the radio-gate lead, nothing copied; see `notes/radio-gate.md`) (hacktv, kaboom748, sjunger/esp32-sdr-trx, and others) are credited in those notes.
