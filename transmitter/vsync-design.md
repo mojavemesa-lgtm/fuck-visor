@@ -1,6 +1,6 @@
 # Standard vertical interval (bars_gen VI mode)
 
-Source: dji-g3-analog/notes/sim-findings.md (recommendation, sim mode 4).
+Source: notes/sim-findings.md (recommendation, sim mode 4).
 Changes: bars_gen.c (video_x BARS_MODE_VI; dev_pp_mhz 6.0 provisional; burst_ire stays 40, already standard),
 bars_gen.h (BARS_MODE_VI = 3), main.c (FIELD_BARS_LOOPS 128, FIELD_VS_LOOPS 3, bank 1 filled with VI).
 BARS_MODE_VSYNC is kept in the generator but no longer used by `bars fields`.

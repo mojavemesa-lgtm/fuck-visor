@@ -14,7 +14,7 @@ struct bars_cfg {
 	int harmonic;       /* 1, 2, 3: chip PA harmonic used, RF = n * (LO + offset) */
 	double offset_mhz;  /* wanted baseband offset, MHz; LO is rounded to a whole MHz */
 	/* From memory, unchecked: peak-to-peak FM deviation (sync tip to 100 IRE white) at the
-	 * TARGET frequency. 8 MHz is what I recall for analog FPV; the baseband gets dev/n. */
+	 * TARGET frequency. 8 MHz is what commonly quoted for analog FPV; the baseband gets dev/n. */
 	double dev_pp_mhz;
 	int polarity;       /* +1: white = highest frequency, sync tip lowest; -1: inverted */
 	int amp;            /* DAC amplitude, counts of +-511 (peak) */

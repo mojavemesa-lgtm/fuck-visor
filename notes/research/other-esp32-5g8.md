@@ -1,6 +1,6 @@
 # Can a non-C5 ESP32 / ESP8266 put a signal in 5645-5945 MHz? (2026-12-07)
 Method: local copies of esp-sdr-zephyr README + transmit.md; esp-sdr-zephyr doc/radio/tuning.md, doc/dev/tuning-measurements.md, doc/radio/impairments.md pulled with `gh api` (commit 268a2e7); kaboom748/ESP-AnalogRadio README + its three PDF bench reports; z1000biker/esp32c3rxtx README; web search (rtl-sdr.com article via WebFetch; Espressif product pages via search snippets).
-Angles used: English web + GitHub only. No Chinese/JP sources searched (budget). No search blocked by a filter. fccid.io / fcc.report PDFs were blocked by a bot check (curl gave HTML; webread returned page shell only, no table text): FCC harmonic numbers NOT obtained.
+Angles used: English web + GitHub only. No Chinese/JP sources searched (budget). No search blocked by a filter. fccid.io / fcc.report PDFs were blocked by a bot check (curl gave HTML; a browser-based reader returned page shell only, no table text): FCC harmonic numbers NOT obtained.
 Mark: [FULL] read in full, [PART] grepped/partial, [SNIP] search snippet only.
 
 ## Verdicts

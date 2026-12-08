@@ -7,7 +7,14 @@ and `sdr/s2_sdr_daemon.c`. Apply in an OpenDJI checkout prepared as in `../notes
 cd OpenDJI && patch -p1 < /path/to/free-visor/decoder/colour-fix.patch && cd sdr && ./build.sh
 ```
 
-What it does and how it was proven: `../notes/decoder-colour-fix.md`. The patched files remain under OpenDJI's MIT licence:
+The patch holds four fixes (details and proof level: `../notes/decoder-colour-fix.md` and `../notes/decoder-fixes-2-to-4.md`):
+1. colour killer compares the burst with measured noise, hysteresis, higher chroma gain cap, colour lock cleared when sync is lost (on air: full colour);
+2. interlace: field-2 H-sync relock, vertical-interval lines blanked, frame buffer no longer keeps stale rows (sim);
+3. line counter reset at every capture window via `fm_cvbs_discontinuity()` called by the daemon (sim; on air the picture is much better);
+4. unconditional H-sync re-phase after a capture gap and line count snapped after V-sync (sim: 33 to 0 junk windows in 360 fields; only a first look on air, not clean yet).
+Check of the patch: it applies with `patch -p1` to OpenDJI main + PR #4/#5/#6 + PR #11 guards, and building the daemon with OpenDJI's unchanged
+`build.sh` line gives sha256 `07e97d30d61aebf47d3bc3731ebb57b5af9d268f449529bf785bf71a29b88ea6`. No colour fix has been tried with a real analog VTX.
+`../tools/swap_daemon.sh` swaps a pushed daemon on the goggles and redoes the bring-up. The patched files remain under OpenDJI's MIT licence:
 
 ```
 MIT License

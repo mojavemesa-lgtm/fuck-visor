@@ -1,10 +1,29 @@
 diff -ruN a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
---- a/sdr/fm_cvbs_demod.c	2026-12-07 19:52:01.138782844 -0800
-+++ b/sdr/fm_cvbs_demod.c	2026-12-07 19:52:01.143578415 -0800
-@@ -98,6 +98,11 @@
+--- a/sdr/fm_cvbs_demod.c
++++ b/sdr/fm_cvbs_demod.c
+@@ -93,20 +93,57 @@
+     d->level_init    =  0.0f;
+     d->line_pos      =  0.0f;
+     d->cur_line      =  0;
++    d->vi_hold = 0.0f; d->vi_relax = 0; d->vbi_lines_blanked = 0;
+     d->pal_v_sign    =  1;
+     d->pal_prev_line = -10;
  }
  
  /* Render one completed scanline from d->line_buf[0 .. d->line_len-1] into d->fb */
++void fm_cvbs_discontinuity(fm_cvbs_demod_t *d)
++{
++    d->cur_line = -1000;        /* unplaced: lines are staged, then placed backwards from the next V-sync */
++    d->stage_n = 0;
++    d->vsync_cooldown = 0;
++    d->vi_hold = 0.0f;
++    d->resync = 1;              /* first H-sync edge after the jump re-phases the line unconditionally */
++    d->vi_relax = 1;            /* first H-sync after the jump is accepted at any phase */
++    d->in_sync = 0; d->sync_run = 0; d->sync_int = 0.0f;
++    d->line_len = 0; d->line_pos = 0.0f;
++    d->prev_i = 0; d->prev_q = 0;
++}
++
 +#define CK_MIN_AMP2 0.0012f  /* absolute floor on burst power (amp^2, 100 IRE = 1.0) */
 +#define CK_SNR_K    6.0f     /* burst power must exceed K x off-frequency noise power */
 +#define CK_MAX      16.0f
@@ -13,12 +32,69 @@ diff -ruN a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
  static void decode_scanline(fm_cvbs_demod_t *d)
  {
      const int is_pal       = (d->detected_std == CVBS_STD_PAL);
-@@ -190,12 +195,61 @@
++    /* cur_line 0 = first broad pulse (field line 4 NTSC / line 1 PAL). Measured in sim (interlaced input, il=1): after
++     * the vertical interval cur_line = field line - 3 (NTSC), so 20 -> first drawn row = field line 23: skips VBI,
++     * line 21 (closed caption) and line 22; rows 0..239 = lines 23..262. PAL: 23 -> line 24 (active starts 23). */
+     const int first_active = is_pal ? 23 : 20;
+     const int active_h     = is_pal ? 288 : 240;
+     d->out_h = active_h;
+ 
+     int y = d->cur_line - first_active;
+-    if (y < 0 || y >= active_h || d->line_len < 64) return;
++    uint32_t *dst;
++    if (d->cur_line < 0) {    /* unplaced (after a capture gap): stage the line, placed when the V-sync shows where we are */
++        if (d->stage_n >= CVBS_STAGE_MAX) return;
++        dst = &d->stage[d->stage_n * CVBS_OUT_W];
++        y = -500 + d->stage_n;  /* only used for the PAL line-delay adjacency test */
++        d->stage_n++;
++    } else {
++        if (y < 0 || y >= active_h) return;
++        dst = &d->fb[y * CVBS_OUT_W];
++        d->row_age[y] = 0;
++    }
++    if (d->line_len < 64) {   /* too short to decode: black, never leave the previous field's pixels */
++        uint32_t *r0 = dst;
++        for (int x = 0; x < CVBS_OUT_W; x++) r0[x] = 0xff000000u;
++        return;
++    }
+ 
+     const float fs      = (float)d->sample_rate_hz;
+     const float us_to_s = fs * 1e-6f;
+@@ -131,6 +168,23 @@
+     if (blank_n > 0) blank_avg /= (float)blank_n;
+     else blank_avg = sync_avg + 0.286f * (d->white_level - d->sync_level);
+ 
++    /* Vertical-interval line (EQ or broad pulses): sync is low again at ~32.3..33.5 us (half-line pulse), where
++     * a normal line has picture or blanking. Draw such a line black (counting can be off by a line on air). */
++    {
++        int w0 = (int)(32.3f * us_to_s), w1 = (int)(33.5f * us_to_s);
++        if (w1 < d->line_len && w1 > w0) {
++            float m = 0.0f;
++            for (int i = w0; i < w1; i++) m += d->line_buf[i];
++            m /= (float)(w1 - w0);
++            if (blank_avg - sync_avg > 0.05f && m < sync_avg + 0.4f * (blank_avg - sync_avg)) {
++                uint32_t *r1 = dst;
++                for (int x = 0; x < CVBS_OUT_W; x++) r1[x] = 0xff000000u;
++                d->vbi_lines_blanked++;
++                return;
++            }
++        }
++    }
++
+     /* Scene-brightness-invariant 40 IRE sync pulse height tracking (RS-170A / BT.1700):
+      * 100 IRE video_span = 2.5 * 40 IRE sync_h, independent of dark vs bright FPV scenes. */
+     float line_sync_h = blank_avg - sync_avg;
+@@ -190,12 +244,62 @@
              acc_s *= inv_cn2;
              float amp2 = acc_c * acc_c + acc_s * acc_s;
              d->last_burst_amp = amp2;
 +            d->burst_amp2_avg += 0.02f * (amp2 - d->burst_amp2_avg);
-+
+ 
+-            /* Color killer window: PAL 4.43 MHz sits higher on LPF skirt than NTSC 3.58 MHz */
+-            const float min_amp2 = is_pal ? 0.0055f : 0.011f;
+-            if (amp2 > min_amp2 && amp2 < 0.16f) {
+-                float amp = amp2;
+-                for (int k = 0; k < 5; k++) amp = 0.5f * (amp + amp2 / (amp + 1e-9f));
 +            /* Noise reference: same burst window correlated at fsc -/+ 1.25 MHz (no burst energy
 +             * there, only noise / leakage).  Burst test is relative, so it follows the actual
 +             * noise instead of one fixed absolute threshold. */
@@ -43,12 +119,7 @@ diff -ruN a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
 +                d->burst_noise2 = nz2;
 +                d->burst_noise2_avg += 0.02f * (nz2 - d->burst_noise2_avg);
 +            }
- 
--            /* Color killer window: PAL 4.43 MHz sits higher on LPF skirt than NTSC 3.58 MHz */
--            const float min_amp2 = is_pal ? 0.0055f : 0.011f;
--            if (amp2 > min_amp2 && amp2 < 0.16f) {
--                float amp = amp2;
--                for (int k = 0; k < 5; k++) amp = 0.5f * (amp + amp2 / (amp + 1e-9f));
++
 +            /* Colour killer. NTSC: line is good if burst power > small absolute floor AND
 +             * > K x noise reference.  Hysteresis: +2 per good line, -1 per bad line,
 +             * colour on at score >= 8, off at 0.  Bad line while on: hold last burst reference. */
@@ -60,7 +131,8 @@ diff -ruN a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
 +            if (is_pal) {
 +                pass = line_ok;
 +            } else {
-+                d->ck_score += line_ok ? 2.0f : -1.0f;
++                /* staged lines may be vertical-interval lines (no burst by design): they must not turn the colour killer off */
++                d->ck_score += line_ok ? 2.0f : (d->stage_n > 0 && d->cur_line < 0 ? 0.0f : -1.0f);
 +                if (d->ck_score > CK_MAX) d->ck_score = CK_MAX;
 +                if (d->ck_score < 0.0f)   d->ck_score = 0.0f;
 +                if (!d->ck_on && d->ck_score >= 8.0f) d->ck_on = 1;
@@ -80,7 +152,7 @@ diff -ruN a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
                  float inv_amp = 1.0f / (amp + 1e-6f);
                  /* Unit vector opposite burst phase (-U for NTSC; -U +/- 45 deg for PAL) */
                  float ux = -acc_c * inv_amp;
-@@ -238,11 +292,12 @@
+@@ -238,11 +342,12 @@
                   * compensating FIR/RF subcarrier rolloff for both NTSC (3.58M) and PAL (4.43M). */
                  chroma_gain = 0.40f * inv_amp;
                  if (chroma_gain < 2.0f) chroma_gain = 2.0f;
@@ -95,7 +167,89 @@ diff -ruN a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
                  d->color_locked = 0;
                  d->pal_burst_valid = 0;
              }
-@@ -514,6 +569,7 @@
+@@ -257,7 +362,7 @@
+     const float max_fpos  = (float)(d->line_len - (int)sc_half_f - 4);
+     const float *lb       = d->line_buf;
+ 
+-    uint32_t *row = &d->fb[y * CVBS_OUT_W];
++    uint32_t *row = dst;
+ 
+     if (!use_chroma) {
+         /* Fast luma-only path (no chroma arrays, no LO) */
+@@ -380,6 +485,11 @@
+ {
+     int field_done = 0;
+ 
++    if (d->vi_hold > 0.0f) {          /* rest of the vertical interval: ignore H-sync-like pulses */
++        d->vi_hold -= 1.0f;
++        if (d->vi_hold <= 0.0f) d->vi_relax = 1;
++    }
++
+     /* Zero-overshoot linear-phase 3-tap symmetric FIR video LPF (1-sample constant group delay):
+      *   15.36 MSPS: [0.16, 0.68, 0.16] -> crisp luma/OSD, passes 3.58/4.43M chroma, attenuates f^2 FM noise
+      *    7.68 MSPS: [0.10, 0.80, 0.10] -> preserves full 7.68M horizontal detail */
+@@ -445,11 +555,15 @@
+             d->in_sync = 1;
+             int min_phase_ok = d->hsync_locked ? (d->line_pos > d->nom_line_samples * 0.78f)
+                                                : (d->line_pos > d->nom_line_samples * 0.55f);
++            if (d->vi_relax && d->line_pos > d->nom_line_samples * 0.2f) min_phase_ok = 1;  /* first line after the vertical interval, any phase */
++            if (d->vi_hold > 0.0f) min_phase_ok = 0;
++            int was_resync = d->resync;
++            if (was_resync) min_phase_ok = 1;
+             if (min_phase_ok) {
+                 int lead = d->sync_run + d->hsync_lead_s;
+                 int trim = d->line_len - lead;
+                 if (trim > 0) d->line_len = trim;
+-                if (d->hsync_locked) {
++                if (d->hsync_locked && !was_resync) {
+                     decode_scanline(d);
+                 }
+ 
+@@ -463,7 +577,12 @@
+                 d->line_len = keep;
+                 d->line_pos = (float)keep;
+                 d->cur_edge_frac = d->sync_edge_frac;
++                d->vi_relax = 0; d->resync = 0;
+                 d->cur_line++;
++                if (d->vs_first) {   /* first H edge after the vertical interval = field line 10: snap, do not trust the flywheel count (it differs by 1 between 262- and 262.5-line sources) */
++                    d->vs_first = 0;
++                    if (d->detected_std != CVBS_STD_PAL && d->cur_line >= 5 && d->cur_line <= 8) d->cur_line = 7;
++                }
+                 d->hsync_count++;
+                 d->hsync_locked = 1;
+                 d->missed_hsync = 0;
+@@ -486,12 +605,29 @@
+                     d->out_h = 240;
+                 }
+             }
+-            if (d->cur_line > 100) {
++            if (d->cur_line >= 240 && d->cur_line <= 330) d->field_lines = d->cur_line;
++            if (d->cur_line < 0 && d->stage_n > 0) {
++                /* Capture gap: the m staged lines are the last m lines of the field before this V-sync. */
++                const int is_pal2 = (d->detected_std == CVBS_STD_PAL);
++                int N = d->field_lines ? d->field_lines : (is_pal2 ? 312 : 262);
++                int fa = is_pal2 ? 23 : 20, ah = is_pal2 ? 288 : 240, m = d->stage_n;
++                for (int k = 0; k < m; k++) {
++                    int yy = (N - m + k) - fa;
++                    if (yy < 0 || yy >= ah) continue;
++                    for (int x = 0; x < CVBS_OUT_W; x++) d->fb[yy * CVBS_OUT_W + x] = d->stage[k * CVBS_OUT_W + x];
++                    d->row_age[yy] = 0;
++                }
++            }
++            d->stage_n = 0;
++            if (d->cur_line > 100 || d->cur_line < 0) {
+                 d->frames_completed++;
+                 field_done = 1;
+             }
+             d->cur_line = 0;
++            d->vi_hold = 5.6f * d->nom_line_samples;  /* broad pulses + post-EQ end ~5.8 lines after detection */
++            d->vi_relax = 0;
+             d->vsync_cooldown = 180;
++            d->vs_first = 1;
+             d->pal_prev_line = -10;
+         }
+     } else {
+@@ -514,6 +650,7 @@
          if (d->missed_hsync >= 10) {
              d->hsync_locked = 0;
              d->sync_thr_locked = 0.0f;
@@ -103,10 +257,56 @@ diff -ruN a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
          }
          if (d->vsync_cooldown > 0) d->vsync_cooldown--;
          /* Allow PAL auto-detect (up to 325 lines) before first V-sync confirms standard */
+@@ -527,6 +664,13 @@
+         }
+     }
+ 
++    if (field_done) {   /* rows not refreshed for CVBS_ROW_MAX_AGE fields go black: honest, never stale */
++        for (int r = 0; r < CVBS_OUT_H_MAX; r++) {
++            if (d->row_age[r] < 255) d->row_age[r]++;
++            if (d->row_age[r] == CVBS_ROW_MAX_AGE + 1)
++                for (int x = 0; x < CVBS_OUT_W; x++) d->fb[r * CVBS_OUT_W + x] = 0xff000000u;
++        }
++    }
+     return field_done;
+ }
+ 
 diff -ruN a/sdr/fm_cvbs_demod.h b/sdr/fm_cvbs_demod.h
---- a/sdr/fm_cvbs_demod.h	2026-12-07 19:52:01.138841983 -0800
-+++ b/sdr/fm_cvbs_demod.h	2026-12-07 19:52:01.140699944 -0800
-@@ -94,6 +94,15 @@
+--- a/sdr/fm_cvbs_demod.h
++++ b/sdr/fm_cvbs_demod.h
+@@ -15,6 +15,8 @@
+ #endif
+ 
+ #define CVBS_OUT_W      640
++#define CVBS_STAGE_MAX  340   /* GUARD: buffer size for staged lines (one field + margin), 2026-12-07 */
++#define CVBS_ROW_MAX_AGE 3    /* GUARD: brief route (c): a row not drawn for this many fields is painted black, 2026-12-07 */
+ #define CVBS_OUT_H_MAX  288   /* 240 active lines NTSC, 288 active lines PAL (single field) */
+ 
+ typedef enum {
+@@ -65,6 +67,11 @@
+     int      missed_hsync;     /* consecutive free-run lines without H-sync */
+     int      vsync_armed;      /* prevents re-triggering V-sync during same vertical interval */
+     int      vsync_cooldown;   /* lines until next V-sync allowed */
++    float    vi_hold;          /* samples left in which H-sync is ignored after a V-sync (rest of the vertical interval) */
++    int      vi_relax;         /* 1 = next H-sync accepted at any phase (interlace: field 2 is half a line out) */
++    int resync;
++    int vs_first;
++    uint32_t vbi_lines_blanked;/* telemetry: lines painted black as vertical-interval lines */
+     int      cur_line;         /* current line index within field */
+     int      lines_last_field; /* detected lines in previous field (for NTSC/PAL auto) */
+     cvbs_std_t detected_std;
+@@ -85,6 +92,10 @@
+ 
+     /* Output framebuffer (ARGB8888, 640 x active_h) */
+     uint32_t fb[CVBS_OUT_W * CVBS_OUT_H_MAX];
++    uint32_t stage[CVBS_OUT_W * CVBS_STAGE_MAX]; /* lines decoded before the first V-sync of a capture window */
++    int      stage_n;          /* lines staged so far in this window */
++    int      field_lines;      /* measured lines per field (cur_line at V-sync), 0 = unknown */
++    uint8_t  row_age[CVBS_OUT_H_MAX]; /* fields since each fb row was last drawn */
+     int      out_h;            /* 240 for NTSC, 288 for PAL */
+ 
+     /* Telemetry / lock diagnostics */
+@@ -94,9 +105,21 @@
      int      color_locked;
      float    last_burst_amp;
      float    est_snr_db;
@@ -122,9 +322,15 @@ diff -ruN a/sdr/fm_cvbs_demod.h b/sdr/fm_cvbs_demod.h
  } fm_cvbs_demod_t;
  
  /* Initialize demodulator state for a given sample rate (e.g. 15360000 or 7680000). */
++/* Call when the IQ stream jumps (e.g. before each separate capture window): line count becomes 'unplaced'
++ * (nothing drawn) until the next V-sync, H-sync is re-acquired at any phase. */
++void fm_cvbs_discontinuity(fm_cvbs_demod_t *d);
+ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color);
+ 
+ /* Process interleaved signed 16-bit I/Q pairs (count = number of complex samples).
 diff -ruN a/sdr/s2_sdr_daemon.c b/sdr/s2_sdr_daemon.c
---- a/sdr/s2_sdr_daemon.c	2026-12-07 19:52:01.138877703 -0800
-+++ b/sdr/s2_sdr_daemon.c	2026-12-07 19:52:01.143777782 -0800
+--- a/sdr/s2_sdr_daemon.c
++++ b/sdr/s2_sdr_daemon.c
 @@ -663,6 +663,7 @@
              p = buf_str(p, g_demod.color_locked ? "CLR | H" : "BW | H");
              p = buf_u64(p, g_demod.hsync_count);
@@ -143,3 +349,11 @@ diff -ruN a/sdr/s2_sdr_daemon.c b/sdr/s2_sdr_daemon.c
      p = buf_str(p, "scan_mask="); p = buf_str(p, g_scan_mask_hex);     p = buf_str(p, "\n");
      write_file_atomic(PATH_ANALOG_TMP, PATH_ANALOG_ST, buf, (size_t)(p - buf));
  }
+@@ -872,6 +876,7 @@
+             fm_cvbs_init(&g_demod, 15360000u, 1);
+             g_demod_inited = 1;
+         }
++        fm_cvbs_discontinuity(&g_demod);   /* each capture window is a separate piece of the signal */
+         u32 h_before = g_demod.hsync_count;
+         u32 wrap_pairs = wrap_off / 8u;
+         if (wrap_pairs > 0u && wrap_pairs < npairs) {

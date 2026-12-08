@@ -3,8 +3,9 @@ Run: python3 -I bars_check.py OUT.png [bars_host args after '--']"""
 import subprocess, sys, os, struct, zlib, math
 import numpy as np
 here = os.path.dirname(os.path.abspath(__file__))
-import tempfile
-exe = os.path.join(tempfile.mkdtemp(prefix="bars_"), "bars_host")
+import tempfile, os
+exe = os.path.join(tempfile.gettempdir(), "bars_host")
+os.makedirs(os.path.dirname(exe), exist_ok=True)
 subprocess.check_call(["gcc", "-O1", "-o", exe, os.path.join(here, "bars_host.c"),
                        os.path.join(here, "..", "app", "src", "bars_gen.c"), "-lm"])
 png = sys.argv[1]

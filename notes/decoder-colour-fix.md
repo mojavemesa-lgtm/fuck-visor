@@ -2,6 +2,8 @@
 
 Fixed decoder: `decoder/colour-fix.patch` in this repo (patch against OpenDJI `sdr/fm_cvbs_demod.c`, `fm_cvbs_demod.h`, `s2_sdr_daemon.c`). Proven in the simulator first, then ON AIR on 2026-12-07 19:17: "NTSC CLR", correct bar order (see README).
 
+Later fixes (interlace, vertical-interval lines, capture gaps) are in `decoder-fixes-2-to-4.md`; the patch now contains all of them. This note describes fix 1 only, so its build hashes belong to that first version.
+
 ## Cause (proven in sim)
 1. Fixed burst threshold amp2 > 0.011. A +-5 MHz radio at 8 MHz dev leaves amp2 ~0.0049 (ideal 0.0159) -> killer fires -> BW.
 2. ACC gain clamp 3.8 (needs ~5.7 at that level); 3-tap video FIR also cuts 3.58 MHz by ~29% (ACC compensates it; left alone, it keeps luma sharp).

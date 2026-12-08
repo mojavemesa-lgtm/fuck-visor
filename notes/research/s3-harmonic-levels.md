@@ -33,7 +33,7 @@ Caveat: these modules have a 2.4 GHz matching/filter network that attenuates 4.8
 - esp-sdr-zephyr measured C6 and S3 end stops (VCO window 2140-2884 C6, 2193-2781 S3) but its table has no C3 row. Nobody found measuring the C3. The C3 also lacks the S3's documented LO-divider behaviour in public docs: C3 reaching 1.93 GHz is UNKNOWN.
 
 ## 4. Hobby use of ESP32/ESP8266 harmonics on purpose
-Queries (ddg/bing via webread): "ESP32 harmonic 5.8 GHz third harmonic transmitter FPV"; "ESP8266 harmonic beacon 2nd harmonic 4.8 GHz WiFi chip"; "ESP32 Wi-Fi third harmonic spur 5.7 GHz ..."; "hackaday ESP32 WiFi harmonic used as 5.8GHz signal source"; "ESP32 transmit 1.9 GHz LO harmonic 5.7 GHz amateur 6cm beacon"; "ESP32-C3 VCO frequency range tuning limit". [SNIP all]
+Queries (ddg/bing via a browser-based reader): "ESP32 harmonic 5.8 GHz third harmonic transmitter FPV"; "ESP8266 harmonic beacon 2nd harmonic 4.8 GHz WiFi chip"; "ESP32 Wi-Fi third harmonic spur 5.7 GHz ..."; "hackaday ESP32 WiFi harmonic used as 5.8GHz signal source"; "ESP32 transmit 1.9 GHz LO harmonic 5.7 GHz amateur 6cm beacon"; "ESP32-C3 VCO frequency range tuning limit". [SNIP all]
 Found none using a harmonic on purpose. All 6 cm work is ESP32-C5 direct (ok1cdj ESP32-ATV 0.19 beta, BATC forum "DVB-S2 on 6 cm with the ESP32-C5", pdx DATV beacon, C5VRX receiver). Earlier report found the same (Hackaday/rtl-sdr). Searches were English only; no Chinese-language search done.
 
 ## 5. Estimated receive level at 5.8 GHz (S3, LO ~1.93 GHz, 3rd harmonic)
