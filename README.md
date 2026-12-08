@@ -45,7 +45,8 @@ Earlier steps, same evening:
 6. 19:17 decoder fix: clean full colour (top picture).
 7. About 20:00-20:25 transmitter made interlaced with 6/6/6 vertical interval and 6.5 MHz audio; decoder fixes 2 and 3 (field relock, blanked vertical-interval lines, line count reset per capture window): best colour yet with audio off; audio -25 dBc gives colour moire.
 8. About 20:48 goggles used as a spectrum analyser (`notes/goggles-as-analyser.md`): the moire beat is flat against audio level and transmitter settings, so it comes from the goggles chain. A harmonic-trick simulation agrees (`sim/harm_sim.c`).
-9. About 20:50 decoder fix 4 (H-sync re-phase after capture gaps), sim 33 to 0 junk windows; first on-air look not clean.
+9. About 20:50 decoder fix 4 (H-sync re-phase after capture gaps), sim 33 to 0 junk windows.
+10. About 21:00 on-air A/B of fix 3 vs fix 4 (5 still snapshots each, audio off and -25 dBc): colour held about equally (3-4 of 5 snaps); fix 4 looked no better, with more junk rows in these stills, so fix 3 was left running. This verdict is weak: it was judged by eye (by Claude, from a few stills, with the received level swinging -33 to -87 dBm), and a live moving picture can look quite different. The patch in `decoder/` is fix 4.
 
 ![Earlier: full-screen colour by overdriving the burst, dev 5 MHz, burst 110 IRE](captures/colour_full_dev5_burst110.png)
 
@@ -83,7 +84,7 @@ You can brick or damage the goggles; everything here is at your own risk. A powe
 - The goggles' digital link is down while the analog mode runs. The transmitter radiates on 5.8 GHz: lowest power, short range, local rules apply.
 
 ## Open problems / next steps
-- Judge decoder fix 4 on air properly (several snapshots per setting; the received level swings by tens of dB between snapshots) and finish the capture-gap work (windows without a V-sync cannot be placed). Done in sim, not clean on air: hiding the vertical-interval lines.
+- Judge decoder fix 3 vs fix 4 on air properly: an objective per-row scorer against the known bar colours plus a human look at the live picture, not a few stills (several snapshots per setting; the received level swings by tens of dB between snapshots) and finish the capture-gap work (windows without a V-sync cannot be placed). Done in sim, not clean on air: hiding the vertical-interval lines.
 - Write the decoder-side notch/filter for the 6.5 MHz audio beat (2.92 MHz against the chroma) that causes the moire at -25 dBc; find what makes it drift diagonally.
 - Transmitter: console hangs on a repeated `bars h2`; add an audio frequency knob; audio carries no sound. (Interlace and the 6.5 MHz subcarrier are done, see `transmitter/`.)
 - Killing the daemon loses the Sparrow2 AP hook: redo the bring-up before starting any daemon again. A restart path that keeps the hook would help.

@@ -14,7 +14,9 @@ The patch holds four fixes (details and proof level: `../notes/decoder-colour-fi
 4. unconditional H-sync re-phase after a capture gap and line count snapped after V-sync (sim: 33 to 0 junk windows in 360 fields; only a first look on air, not clean yet).
 Check of the patch: it applies with `patch -p1` to OpenDJI main + PR #4/#5/#6 + PR #11 guards, and building the daemon with OpenDJI's unchanged
 `build.sh` line gives sha256 `07e97d30d61aebf47d3bc3731ebb57b5af9d268f449529bf785bf71a29b88ea6`. No colour fix has been tried with a real analog VTX.
-`../tools/swap_daemon.sh` swaps a pushed daemon on the goggles and redoes the bring-up. The patched files remain under OpenDJI's MIT licence:
+`../tools/swap_daemon.sh` swaps a pushed daemon on the goggles and redoes the bring-up. Note: this patch contains all four decoder fixes. Fix 4 helped clearly in the simulator, but in one short on-air A/B it looked no better than fix 3 (judged by eye from a few stills, so not conclusive); see the main README.
+
+The patched files remain under OpenDJI's MIT licence:
 
 ```
 MIT License
