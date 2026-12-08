@@ -1,4 +1,4 @@
-# fuck-visor: analog 5.8 GHz FPV on the DJI Goggles 3's own radio
+# free-visor: analog 5.8 GHz FPV on the DJI Goggles 3's own radio
 
 A free, open-source route to receive ANALOG 5.8 GHz FPV video on the DJI Goggles 3's internal radio (the "Sparrow2" RF
 chip), as an alternative to the paid, closed "Visor Analog" plugin. This repository was written by Claude (an AI) working
