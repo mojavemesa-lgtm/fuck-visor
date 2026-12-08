@@ -20,12 +20,12 @@ static uint32_t pack_word(int16_t i, int16_t q)
 	return esp_sdr_tx_word(i, q);
 }
 
-/* Field sequencer: bank 0 holds 2 bars lines, bank 1 holds 2 lines of broad V-sync pulses.
- * 129 bars loops + 2 V-sync loops = 262 lines per field, switched on loop boundaries so the
+/* Field sequencer: bank 0 holds 2 bars lines, bank 1 holds [equalising-pulse line, broad-pulse line].
+ * 128 bars loops + 3 vertical-interval loops (EQ line + broad line each) = 262 lines per field, switched on loop boundaries so the
  * line timing stays continuous. Without it the receiver never sees V-sync (rolling picture,
  * and the OpenDJI demod guesses PAL/NTSC from noise). */
-#define FIELD_BARS_LOOPS 129
-#define FIELD_VS_LOOPS 2
+#define FIELD_BARS_LOOPS 128
+#define FIELD_VS_LOOPS 3 /* 3 x (EQ line + broad line) = 6 lines; 256 + 6 = 262 */
 static volatile bool field_run;
 static int fields_mode = 1; /* 0 = plain 2-line loop, 1 = V-sync fields, 2 = V-sync bank only (test) */
 static size_t field_n;
@@ -137,7 +137,7 @@ static int do_start(const struct shell *sh, int mode)
 		struct bars_info vi;
 		uint32_t *b1 = esp_sdr_tx_loop_buf(1, &words);
 
-		vc.mode = BARS_MODE_VSYNC;
+		vc.mode = BARS_MODE_VI;
 		if (b1 && bars_fill_words(&vc, b1, pack_word, words, &vi) == 0 && vi.n == info.n) {
 			fields = true;
 		}

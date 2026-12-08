@@ -5,17 +5,32 @@ chip), as an alternative to the paid, closed "Visor Analog" plugin. This reposit
 for an anonymous owner. It is a research log plus tools so other people can continue; it is not a finished product.
 
 ## Status (2026-12-07)
-COLOUR received (19:02): a home-made ESP32-S3 test transmitter sends FM colour bars at 5584 MHz, and the goggles'
-internal radio, driven by OpenDJI, shows them in colour across the whole screen. Not clean yet: noisy, shifted sideways,
-and the hues are rotated (wrong colour order). No real FPV camera/VTX has been tried yet; one unit, one firmware.
+CLEAN FULL COLOUR received (19:17): a home-made ESP32-S3 test transmitter sends standard-style NTSC colour bars at
+5584 MHz, and the goggles' internal radio, driven by OpenDJI with our decoder fix (`decoder/colour-fix.patch`), shows
+them stable, in colour, in the correct bar order. Decoder status: "NTSC CLR". Remaining blemish: a few junk lines at the
+top (the vertical-interval lines are displayed). No real FPV camera/VTX has been tried yet; one unit, one firmware.
 
-How it got there, same evening:
+![Full colour, standard signal, fixed decoder](captures/full_colour_fixed_decoder.png)
+
+Two things made it work:
+- Transmitter: a standard-style vertical interval (equalising + broad pulses), standard 40 IRE colour burst, 6 MHz p-p deviation.
+  Result with the stock decoder: clean and stable, but black and white.
+- Receiver: OpenDJI's colour killer used a fixed burst threshold (0.011) that a real radio chain falls below; on air the
+  burst measured about 40-100 % of ideal. The fix compares the burst to measured noise instead, adds hysteresis and a
+  higher chroma gain limit, and clears the colour lock when sync is lost (that last one is a plain bug fix). Details and
+  sim proof: `notes/decoder-colour-fix.md`. Proven in the simulator first, then on air.
+
+![Standard signal, stock decoder: stable but black and white](captures/standard_signal_bw.png)
+
+Earlier steps, same evening:
 1. 18:36 first picture: grey bars, rolling, decoder said "PAL BW" (the test signal had no vertical sync).
 2. 18:49 V-sync added to the transmitter (262-line fields by swapping two sample banks): decoder says "NTSC BW", picture still tears.
 3. 19:02 FM deviation 6 MHz + colour burst 80 IRE (advice from the offline simulator in `sim/`): picture stable, bottom third in real colour.
-4. 19:02 deviation 5 MHz + burst 110 IRE: whole screen in colour.
+4. 19:02 deviation 5 MHz + burst 110 IRE: whole screen in colour, but noisy, shifted and with wrong hues.
+5. 19:09 standard vertical interval + 40 IRE burst: clean, stable, black and white.
+6. 19:17 decoder fix: clean full colour (top picture).
 
-![Full-screen colour, dev 5 MHz, burst 110 IRE](captures/colour_full_dev5_burst110.png)
+![Earlier: full-screen colour by overdriving the burst, dev 5 MHz, burst 110 IRE](captures/colour_full_dev5_burst110.png)
 
 ![Stable, partial colour, dev 6 MHz, burst 80 IRE](captures/colour_dev6_burst80.png)
 
@@ -27,8 +42,8 @@ Spectrum view at the same tune with the transmitter off:
 
 ![No signal](captures/spectrum_5584_tx_off.png)
 
-Transmitter settings for the colour picture (ESP32-S3 shell): `bars offset 0`, `bars fields 1`, `bars dev 5`,
-`bars set burst_ire 110`, goggles analog gain 17, about 3 inches apart, about -38 dBm.
+Transmitter settings for the clean colour picture (ESP32-S3 shell, these are now the defaults): `bars offset 0`,
+`bars fields 1`, deviation 6 MHz p-p, burst 40 IRE; goggles analog gain 17, about 3 inches apart, about -38 dBm.
 
 ## What was used
 - DJI Goggles 3, firmware 01.00.1600 (build 38460, product `e3t_zv902`), root ADB via tinkerglass / toolya.
@@ -51,8 +66,10 @@ You can brick or damage the goggles; everything here is at your own risk. A powe
 - The goggles' digital link is down while the analog mode runs. The transmitter radiates on 5.8 GHz: lowest power, short range, local rules apply.
 
 ## Open problems / next steps
-- Fix the hue rotation (burst phase vs chroma phase), the noise (try deviation 5.5-6 MHz) and the sideways shift (hsync/blanking timing).
-- The decoder's colour switch is marginal: burst power threshold 0.011 in OpenDJI `fm_cvbs_demod.c` flips per frame. Add equalising pulses to the V-sync bank (see `notes/sim-findings.md`).
+- Hide or blank the vertical-interval lines at the top of the picture (decoder side).
+- Make the transmitter match a real VTX: interlaced 262.5 lines and a 6.5 MHz audio subcarrier (see `notes/real-vtx-params.md`).
+- Killing the daemon loses the Sparrow2 AP hook: redo the bring-up before starting any daemon again. A restart path that keeps the hook would help.
+- Offer the decoder fix upstream to OpenDJI.
 - The daemon has no forced-standard option (auto only).
 - Try a real analog VTX/camera and measure sensitivity (the OpenDJI PR #5 author saw H-sync lock near -38 dBm only).
 - Frame rate is about 4 fields/s via the canvas; show the picture in the goggles' own display (`mod_sdr_view.so` in OpenDJI, UI froze once) or stream to tinkerglass.
@@ -61,7 +78,7 @@ You can brick or damage the goggles; everything here is at your own risk. A powe
 - Receiver ideas beyond OpenDJI: see `notes/research/`.
 
 ## Layout
-`notes/` findings; `notes/research/` unverified leads; `tools/` host scripts; `transmitter/` ESP32-S3 firmware (GPL-3.0-or-later); `sim/` offline simulator: transmitter samples -> OpenDJI demod -> picture (GPL-3.0-or-later, builds against OpenDJI's `sdr/fm_cvbs_demod.c`);
+`notes/` findings; `notes/research/` unverified leads; `tools/` host scripts; `transmitter/` ESP32-S3 firmware (GPL-3.0-or-later); `decoder/` patch for OpenDJI's decoder and daemon (MIT, like OpenDJI); `sim/` offline simulator: transmitter samples -> OpenDJI demod -> picture (GPL-3.0-or-later, builds against OpenDJI's `sdr/fm_cvbs_demod.c`);
 `captures/` pictures, bring-up log, and SHA-256 sums of the radio images (the images themselves are DJI's and are not included).
 
 ## Credits

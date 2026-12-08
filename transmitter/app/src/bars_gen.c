@@ -10,7 +10,7 @@ void bars_cfg_default(struct bars_cfg *c)
 	c->target_mhz = 5584.0;
 	c->harmonic = 2;
 	c->offset_mhz = 0.0; /* 16 MHz digital offset: goggles saw nothing (2026-12-07 18:34); 0 = strong signal */
-	c->dev_pp_mhz = 8.0; /* from memory, unchecked */
+	c->dev_pp_mhz = 6.0; /* provisional, see dji-g3-analog/notes/real-vtx-params.md */
 	c->polarity = 1;
 	c->amp = 100;
 	c->mode = BARS_MODE_BARS;
@@ -113,6 +113,11 @@ static double video_x(const struct bars_cfg *c, size_t k, double line_s, double 
 		double half = line_s / 2.0, th = tl - floor(tl / half) * half, w = c->edge_us * 1e-6;
 
 		ire = -40.0 + 40.0 * sstep(th, 27.1e-6, w);
+	} else if (c->mode == BARS_MODE_VI) { /* line 0: equalising pulses (2.3 us), line 1: broad pulses (27.1 us), per half line */
+		double half = line_s / 2.0, th = tl - floor(tl / half) * half, w = c->edge_us * 1e-6;
+		int ln = ((int)floor(t / line_s)) & 1;
+
+		ire = -40.0 + 40.0 * sstep(th, (ln ? 27.1e-6 : 2.3e-6), w);
 	} else {
 		return 0.0;
 	}

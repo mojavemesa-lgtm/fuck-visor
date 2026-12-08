@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum bars_mode { BARS_MODE_BARS = 0, BARS_MODE_CARRIER = 1, BARS_MODE_VSYNC = 2 };
+enum bars_mode { BARS_MODE_BARS = 0, BARS_MODE_CARRIER = 1, BARS_MODE_VSYNC = 2, BARS_MODE_VI = 3 };
 
 struct bars_cfg {
 	double fs;          /* DAC rate, Hz (80e6) */

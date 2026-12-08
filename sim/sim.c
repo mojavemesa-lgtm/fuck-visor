@@ -1,3 +1,6 @@
+#ifndef SIMHDR
+#define SIMHDR "fm_cvbs_demod.h"
+#endif
 /* Offline sim: S3 bars_gen sequence -> harmonic -> radio LPF/resample 15.36M -> OpenDJI fm_cvbs_demod.
  * usage: sim key=val ...   (see parse below). Writes PPM + prints stats. */
 #include <stdio.h>
@@ -5,7 +8,7 @@
 #include <string.h>
 #include <math.h>
 #include "bars_gen_sim.c"
-#include "fm_cvbs_demod.h" /* from OpenDJI sdr/, pass -I<OpenDJI>/sdr */
+#include SIMHDR
 
 static double gv(int argc, char **argv, const char *k, double d){
 	size_t l=strlen(k);
@@ -35,7 +38,7 @@ int main(int argc,char**argv){
 	double bw=gv(argc,argv,"bw",6.5), snr=gv(argc,argv,"snr",35), cfo=gv(argc,argv,"cfo_khz",0)*1e3;
 	double fsr=gv(argc,argv,"fsr",15.36e6);
 	double jit=gv(argc,argv,"jit",0);
-	int color=(int)gv(argc,argv,"color",1);
+	int color=(int)gv(argc,argv,"color",1); int noiseonly=(int)gv(argc,argv,"noise",0);
 	const char *pat=gs(argc,argv,"pat","0:129,1:2");   /* bank:loops list per field; 0 bars 1 vsync 2 eq */
 	const char *out=gs(argc,argv,"out","out/x");
 	const char *dump=gs(argc,argv,"dump","");
@@ -77,7 +80,7 @@ int main(int argc,char**argv){
 		for(int i=-H;i<=H;i++){ ai+=hk[i+H]*zi[c0+i]; aq+=hk[i+H]*zq[c0+i]; }
 		oi[m]=ai; oq[m]=aq; e2+=ai*ai+aq*aq; }
 	double rms=sqrt(e2/no), sc=3000.0/rms; double nsig=3000.0*pow(10,-snr/20)/sqrt(2)*1.0; (void)peak;
-	for(size_t m=0;m<no;m++){ double a=oi[m]*sc+nsig*gauss(), b=oq[m]*sc+nsig*gauss(); iq[2*m]=(int16_t)lrint(a); iq[2*m+1]=(int16_t)lrint(b); }
+	for(size_t m=0;m<no;m++){ double a=oi[m]*sc+nsig*gauss(), b=oq[m]*sc+nsig*gauss(); if(noiseonly){a=2121*gauss();b=2121*gauss();} iq[2*m]=(int16_t)lrint(a); iq[2*m+1]=(int16_t)lrint(b); }
 	if(dump[0]){ FILE*f=fopen(dump,"wb"); fwrite(iq,4,no,f); fclose(f); }
 	/* demod, in 1-line chunks, log burst amp + colour state */
 	fm_cvbs_demod_t *d=calloc(1,sizeof *d); fm_cvbs_init(d,(uint32_t)fsr,color);

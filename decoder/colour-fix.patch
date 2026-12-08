@@ -1,0 +1,145 @@
+diff -ruN a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
+--- a/sdr/fm_cvbs_demod.c	2026-12-07 19:52:01.138782844 -0800
++++ b/sdr/fm_cvbs_demod.c	2026-12-07 19:52:01.143578415 -0800
+@@ -98,6 +98,11 @@
+ }
+ 
+ /* Render one completed scanline from d->line_buf[0 .. d->line_len-1] into d->fb */
++#define CK_MIN_AMP2 0.0012f  /* absolute floor on burst power (amp^2, 100 IRE = 1.0) */
++#define CK_SNR_K    6.0f     /* burst power must exceed K x off-frequency noise power */
++#define CK_MAX      16.0f
++#define CK_GAIN_MAX 8.0f     /* was 3.8: a +-5 MHz radio leaves ~0.56x burst amplitude */
++
+ static void decode_scanline(fm_cvbs_demod_t *d)
+ {
+     const int is_pal       = (d->detected_std == CVBS_STD_PAL);
+@@ -190,12 +195,61 @@
+             acc_s *= inv_cn2;
+             float amp2 = acc_c * acc_c + acc_s * acc_s;
+             d->last_burst_amp = amp2;
++            d->burst_amp2_avg += 0.02f * (amp2 - d->burst_amp2_avg);
++
++            /* Noise reference: same burst window correlated at fsc -/+ 1.25 MHz (no burst energy
++             * there, only noise / leakage).  Burst test is relative, so it follows the actual
++             * noise instead of one fixed absolute threshold. */
++            float nz2 = 0.0f;
++            if (!is_pal) {
++                for (int s = -1; s <= 1; s += 2) {
++                    float wn = TWO_PI_F * (fsc + (float)s * 1.25e6f) / fs;
++                    float p0 = wn * (float)cb0;
++                    float nc = fast_cosf(p0), ns = fast_sinf(p0);
++                    float ndc = fast_cosf(wn), nds = fast_sinf(wn);
++                    float ac = 0.0f, as_ = 0.0f;
++                    for (int i = cb0; i < cb1; i++) {
++                        float v = (d->line_buf[i] - blank_avg) * inv_video_span;
++                        ac += v * nc; as_ += v * ns;
++                        float n1 = nc * ndc - ns * nds;
++                        float n2 = nc * nds + ns * ndc;
++                        nc = n1; ns = n2;
++                    }
++                    ac *= inv_cn2; as_ *= inv_cn2;
++                    nz2 += 0.5f * (ac * ac + as_ * as_);
++                }
++                d->burst_noise2 = nz2;
++                d->burst_noise2_avg += 0.02f * (nz2 - d->burst_noise2_avg);
++            }
+ 
+-            /* Color killer window: PAL 4.43 MHz sits higher on LPF skirt than NTSC 3.58 MHz */
+-            const float min_amp2 = is_pal ? 0.0055f : 0.011f;
+-            if (amp2 > min_amp2 && amp2 < 0.16f) {
+-                float amp = amp2;
+-                for (int k = 0; k < 5; k++) amp = 0.5f * (amp + amp2 / (amp + 1e-9f));
++            /* Colour killer. NTSC: line is good if burst power > small absolute floor AND
++             * > K x noise reference.  Hysteresis: +2 per good line, -1 per bad line,
++             * colour on at score >= 8, off at 0.  Bad line while on: hold last burst reference. */
++            const float min_amp2 = is_pal ? 0.0055f : CK_MIN_AMP2;
++            int line_ok;
++            if (is_pal) line_ok = (amp2 > min_amp2 && amp2 < 0.16f);
++            else        line_ok = (amp2 > min_amp2 && amp2 < 0.16f && amp2 > CK_SNR_K * nz2);
++            int pass;
++            if (is_pal) {
++                pass = line_ok;
++            } else {
++                d->ck_score += line_ok ? 2.0f : -1.0f;
++                if (d->ck_score > CK_MAX) d->ck_score = CK_MAX;
++                if (d->ck_score < 0.0f)   d->ck_score = 0.0f;
++                if (!d->ck_on && d->ck_score >= 8.0f) d->ck_on = 1;
++                if (d->ck_on && d->ck_score <= 0.0f)  d->ck_on = 0;
++                pass = line_ok && d->ck_on;
++                if (d->ck_on && !line_ok) {
++                    burst_cos = d->hold_bc; burst_sin = d->hold_bs;
++                    chroma_gain = d->hold_gain;
++                    use_chroma = 1; d->color_locked = 1;
++                }
++            }
++            if (pass) {
++                float amp2c = amp2 - nz2;   /* remove noise bias before ACC */
++                if (amp2c < 0.25f * amp2) amp2c = 0.25f * amp2;
++                float amp = amp2c;
++                for (int k = 0; k < 5; k++) amp = 0.5f * (amp + amp2c / (amp + 1e-9f));
+                 float inv_amp = 1.0f / (amp + 1e-6f);
+                 /* Unit vector opposite burst phase (-U for NTSC; -U +/- 45 deg for PAL) */
+                 float ux = -acc_c * inv_amp;
+@@ -238,11 +292,12 @@
+                  * compensating FIR/RF subcarrier rolloff for both NTSC (3.58M) and PAL (4.43M). */
+                 chroma_gain = 0.40f * inv_amp;
+                 if (chroma_gain < 2.0f) chroma_gain = 2.0f;
+-                if (chroma_gain > 3.8f) chroma_gain = 3.8f;
++                if (chroma_gain > CK_GAIN_MAX) chroma_gain = CK_GAIN_MAX;
+ 
+                 use_chroma = 1;
+                 d->color_locked = 1;
+-            } else {
++                d->hold_bc = burst_cos; d->hold_bs = burst_sin; d->hold_gain = chroma_gain;
++            } else if (!use_chroma) {
+                 d->color_locked = 0;
+                 d->pal_burst_valid = 0;
+             }
+@@ -514,6 +569,7 @@
+         if (d->missed_hsync >= 10) {
+             d->hsync_locked = 0;
+             d->sync_thr_locked = 0.0f;
++            d->color_locked = 0; d->ck_on = 0; d->ck_score = 0.0f;
+         }
+         if (d->vsync_cooldown > 0) d->vsync_cooldown--;
+         /* Allow PAL auto-detect (up to 325 lines) before first V-sync confirms standard */
+diff -ruN a/sdr/fm_cvbs_demod.h b/sdr/fm_cvbs_demod.h
+--- a/sdr/fm_cvbs_demod.h	2026-12-07 19:52:01.138841983 -0800
++++ b/sdr/fm_cvbs_demod.h	2026-12-07 19:52:01.140699944 -0800
+@@ -94,6 +94,15 @@
+     int      color_locked;
+     float    last_burst_amp;
+     float    est_snr_db;
++
++    /* colour-fix: burst SNR test + line-count hysteresis (NTSC) */
++    float    burst_amp2_avg;   /* smoothed burst power amp^2 (status/HUD: how much colour reaches the decoder) */
++    float    burst_noise2_avg; /* smoothed off-frequency noise power */
++    float    burst_noise2;     /* off-frequency reference power in the burst window */
++    float    ck_score;         /* hysteresis counter, 0..CK_MAX */
++    int      ck_on;            /* colour killer state: 1 = colour on */
++    float    hold_bc, hold_bs; /* last good burst unit vector (-U reference) */
++    float    hold_gain;        /* last good chroma gain */
+ } fm_cvbs_demod_t;
+ 
+ /* Initialize demodulator state for a given sample rate (e.g. 15360000 or 7680000). */
+diff -ruN a/sdr/s2_sdr_daemon.c b/sdr/s2_sdr_daemon.c
+--- a/sdr/s2_sdr_daemon.c	2026-12-07 19:52:01.138877703 -0800
++++ b/sdr/s2_sdr_daemon.c	2026-12-07 19:52:01.143777782 -0800
+@@ -663,6 +663,7 @@
+             p = buf_str(p, g_demod.color_locked ? "CLR | H" : "BW | H");
+             p = buf_u64(p, g_demod.hsync_count);
+             p = buf_str(p, " V"); p = buf_u64(p, g_demod.vsync_count);
++            p = buf_str(p, " B"); p = buf_u64(p, (u64)(g_demod.burst_amp2_avg * 10000.0f + 0.5f));
+         }
+         px_text(8, 8, hud, 0xffe8f7ff);
+ 
+@@ -798,6 +799,9 @@
+     p = buf_str(p, "air_model=Sparrow2-Internal-SDR\n");
+     p = buf_str(p, "air_sw=s2-ap-hook-v2\n");
+     p = buf_str(p, "air_hw=Sparrow2-RXDFE\n");
++    p = buf_str(p, "burst_amp2_e4="); p = buf_u64(p, (u64)(g_demod.burst_amp2_avg * 10000.0f + 0.5f)); p = buf_str(p, "\n");
++    p = buf_str(p, "burst_noise2_e4="); p = buf_u64(p, (u64)(g_demod.burst_noise2_avg * 10000.0f + 0.5f)); p = buf_str(p, "\n");
++    p = buf_str(p, "color_locked="); p = buf_u64(p, (u64)(g_demod.color_locked ? 1 : 0)); p = buf_str(p, "\n");
+     p = buf_str(p, "scan_mask="); p = buf_str(p, g_scan_mask_hex);     p = buf_str(p, "\n");
+     write_file_atomic(PATH_ANALOG_TMP, PATH_ANALOG_ST, buf, (size_t)(p - buf));
+ }

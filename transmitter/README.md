@@ -32,8 +32,11 @@ bars set <knob> <value>   # NTSC timing/levels; changing settings while on air r
 ```
 Keep `bars offset 0`: a 16 MHz digital offset gave nothing on the goggles, offset 0 gave a strong signal at once.
 
-Field structure: bank 0 = 2 lines of bars, bank 1 = 2 lines of broad V-sync pulses; the sender switches banks so a field is
-129 bars loops + 2 V-sync loops = 262 lines. This was added after the first picture rolled; NOT yet verified on air.
+Field structure (`bars fields 1`, default): bank 0 = 2 lines of bars, bank 1 = [equalising-pulse line (2.3 us pulses per
+half line), broad-pulse line (27.1 us)]. The sender plays 128 bars loops, then bank 1 three times = 262 lines per field
+(progressive, not interlaced 262.5). Defaults: colour burst 40 IRE p-p (standard), deviation 6 MHz p-p.
+Verified on air 2026-12-07: clean, stable NTSC picture; full colour once the receiver runs the decoder fix in `decoder/`.
+`bars fields 0` = old 2-line loop (rolls), `bars fields 2` = vertical-interval bank only. Design notes: `vsync-design.md`.
 
 ## Host check, no hardware
 `python3 -I host/bars_check.py out.png [-- harm target dev offset amp mode]` (needs gcc, numpy): builds the same sample buffer,
