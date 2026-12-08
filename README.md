@@ -4,12 +4,28 @@ A free, open-source route to receive ANALOG 5.8 GHz FPV video on the DJI Goggles
 chip), as an alternative to the paid, closed "Visor Analog" plugin. This repository was written by Claude (an AI) working
 for an anonymous owner. It is a research log plus tools so other people can continue; it is not a finished product.
 
-## Recorded standard (2026-12-08 08:45)
-What works: about 20 fps of colour bars on the goggles' own radio with the fixed antenna 2 (owner's observation in the viewer; the drop to 2 fps is
-rarely seen now). A four-antenna switch is available (ant4 add-on; fixed antenna 2 is the default, `AMASK=0` = automatic).
+## Recorded standard (2026-12-08 10:00)
+What runs now: daemon **fix30** (fix28 fast read plus the antenna-pair pick) with the radio add-on **m7pick**, fixed antenna 2
+(`set-amask 0x04`; `AMASK=0` = automatic), fast read on (`set-m7 2`), pair pick `pre`. The stall logger runs alongside.
+Sources: `sim/s2_sdr_daemon_fix30.c`, `sim/build30.sh`, `sim/hook_m7pick/`. Daemon sha256 (built from this source, checked) `e0dc7b7f53db123c7b14226fef046ea5694f7e37c3593e17fe88481c62cdd08a`;
+add-on `5a6e096508f9da2f3f40b1024da845362464c0bc0cfa40f1d7407399983a795b`. Built binaries are not stored here; build them with the scripts.
+Going back one step: fix28 (`sim/s2_sdr_daemon_fix28.c`, `sim/build28.sh`, add-on `sim/hook_m7fast/`), then fix26 (older section below).
+
+Measured today (all on antenna 2, colour bars; small samples, so read them as hints):
+- fix26 to fix28 fast read: radio windows per second 21 to 25 (+18 %), header-to-end 46.5 to 36.5 ms, pictures per second never worse (`notes/m7-speed-1208.md`).
+- fix30 vs fix28, good starts pooled: fix28 10.27 pictures/s (n=4 starts), fix30 9.76 (n=3). About 5 % apart; NOT settled, probably noise. About 6 good starts per build would be needed. Bad starts: 4.10 vs 4.15 (equal). Fix30 stays on because the result was inconclusive, not because it is proven better (`notes/pairpick-1208.md`).
+- Antenna pairs on fix30 lose to antenna 2 alone: pair 0x0c 7.82 pictures/s, pair 0x03 5.98 (pairs use the slow read, about +11 ms per window).
+- Good start vs bad start: after some starts the strong windows give a picture only 3-6 % of the time (good starts 70-99 %). Timing, decoder lock and the settings we log were ruled out. One live run (n=1) suggests the samples are already degraded after that boot and the radio's own demodulator makes it worse. Needs a second run (`notes/research/goodbad-start-1208.md`).
+- Gain byte: the gain table is at 0x71216180, 88 records of 0x38 bytes, gain byte at +0x27. No code that writes or reads it was found in the first radio program chunk; the second chunk is still unread (`notes/research/gain-byte-writer-1208.md`).
+- Stall snapshot: in 2 stalls (n=2) the seven status registers 0x50020004..0x5002001c read exactly the same as when healthy, so they do not show the stall.
+
+Built and tested offline only, NEVER run on the goggles:
+- **fix31 + m7pick2** (`sim/s2_sdr_daemon_fix31.c`, `sim/build31.sh`, `sim/hook_m7pick2/`): fast read for antenna pairs. Same output as before on all 80 saved captures, in host tests and in an emulated radio core. The speed gain (about 8.7 ms per window for pair 0x0c) is only argued, not measured.
+- **Patch 01** quick decoder-only restart (about 5 s) and **patch 02** dead-window skip, off by default (`sim/patches/`, `notes/cheapfix-patches-1208.md`). Host-tested only.
+
 Bandaids, not fixes: `tools/stall_logger.sh` restarts the daemon when the rate stalls, and also on a slow start.
-Open / not proven: the root cause of the mid-run stall; the slow-start restart on air; a faster add-on (fails live, not published); combining two antennas.
-Details, hashes and build: `notes/standard-fix26.md`. Sources: `sim/s2_sdr_daemon_fix26.c`, `sim/build26.sh`, `sim/hook_ant4/`.
+Unsolved: the root cause of the stall at 2-4 minutes (unknown); the radio's dead third (about 24 % dead time in the 507 ms cycle); live switching across all four antennas; combining two antennas; after a fallback, sending `set-m7 2` again froze the frames (not traced).
+Older detail: `notes/standard-fix26.md`.
 
 ## Status (2026-12-08, newest on-air results 2026-12-07 23:25 to 2026-12-08 01:00)
 CLEAN FULL COLOUR received (19:17): a home-made ESP32-S3 test transmitter sends standard-style NTSC colour bars at

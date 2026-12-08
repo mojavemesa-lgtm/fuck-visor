@@ -1,0 +1,152 @@
+--- a/sim/s2_sdr_daemon_fix30.c
++++ b/sim/s2_sdr_daemon_fix30.c
+@@ -732,6 +732,78 @@
+ }
+ static u32 g_wt_amask;   /* fix25: mask of the request being committed (main thread, set before wt_commit) */
+ 
++/* DSK-BEGIN cheapfix B (sim/patches/02-deadskip-toggle.patch, 12-08): fix21's "skip try2", ported with its bug fixed.
++ * Idea (fix21): the radio's gain state cycles 0x0a -> 0x2b -> 0xec with period P (~507 ms); windows captured while it is 0xec
++ * are ~85 % empty (notes/gainlink-1208.md). Learn the two edges of the empty run (live->empty, empty->live) from the window
++ * replies, fold them onto one cycle with the wintime fit period g_wt_fitP, and hold the next pre-sent request until the
++ * predicted end of the empty run.
++ * Bug fixed: fix21.c:584 tested `len == 0`, but an empty window is a 16-byte reply (info words only, nA = 0;
++ * hook_m7fast.c:712 and :855, the cmd-18 trailer is already stripped here), so fix21 never saw one edge (sk_n = 0, MEASURED in
++ * research/adversarial-deadthird-1208.md). Now: ec = len <= 16. Rows that failed (ok = 0) or came from the raw path carry no
++ * information and are ignored (fix21 counted them as "live").
++ * Edges are learned ALWAYS (also while off), so "set-deadskip 1" acts at once and the status shows learning works.
++ * set-deadskip 0|1 toggles it inside ONE start (default 0 = fix30 behaviour). Only the pre-send path (set-presend 1) defers.
++ * Status line fields: deadskip= dsk_n= dsk_ms= dsk_early= dsk_adj_us= dsk_edges= dsk_badlen= dsk_cap= dsk_clamp= (all
++ * cumulative, so per-segment numbers are differences). */
++#define DSK_SLEEP_MAX_US 400000u   /* GUARD: one deferral sleeps at most this (fix21 value); counted in dsk_cap= when it fires */
++#define DSK_ADJ_MIN (-20000)       /* GUARD: wake trim clamp -20..+60 ms (fix21 code values); counted in dsk_clamp= */
++#define DSK_ADJ_MAX 60000
++static u32 g_dsk_on;
++static u64 g_dsk_U[2][8]; static u32 g_dsk_n[2], g_dsk_i[2];
++static s64 g_dsk_adj; static u32 g_dsk_prev_ec = 2u, g_dsk_first;
++static u64 g_dsk_nskip, g_dsk_skip_us, g_dsk_early, g_dsk_badlen, g_dsk_cap, g_dsk_clamp;
++static u32 g_dsk_def; static u64 g_dsk_at, g_dsk_prev_end;
++static int dsk_est(u32 t, u64 *e)
++{   /* latest of the last 8 lower bounds of edge t (0 = empty run starts, 1 = it ends), folded onto one cycle */
++    u32 P = g_wt_fitP; u32 n = g_dsk_n[t] > 8u ? 8u : g_dsk_n[t];
++    if (!P || n < 3u) return 0;
++    u64 ref = g_dsk_U[t][(g_dsk_i[t] + 7u) & 7u]; s64 best = 0; int have = 0;
++    for (u32 k = 0; k < n; k++) {
++        s64 d = (s64)(g_dsk_U[t][k] - ref); s64 m = d >= 0 ? (d + (s64)P / 2) / (s64)P : -((-d + (s64)P / 2) / (s64)P);
++        s64 fo = d - m * (s64)P;
++        if (!have || fo > best) { best = fo; have = 1; }
++    }
++    *e = (u64)((s64)ref + best); return 1;
++}
++static u64 dsk_wake_at(u64 now, u32 cap_us)
++{   /* 0 = send now; else the time to send the next request (end of the predicted empty run) */
++    u64 eS, eE; u32 P = g_wt_fitP;
++    if (!g_dsk_on || !dsk_est(0u, &eS) || !dsk_est(1u, &eE)) return 0;
++    s64 S = (s64)eS - (s64)cap_us - 2000, E = (s64)eE + g_dsk_adj;   /* the last window must END before the empty run starts */
++    s64 Ld = (E - S) % (s64)P; if (Ld < 0) Ld += (s64)P;
++    if (Ld < 30000 || Ld > (s64)P * 6 / 10) { g_dsk_badlen++; return 0; }   /* GUARD: empty run 30 ms..0.6 P, else no skip; counted dsk_badlen= */
++    s64 x = ((s64)now - S) % (s64)P; if (x < 0) x += (s64)P;
++    if (x >= Ld) return 0;
++    return now + (u64)(Ld - x);
++}
++static u32 dsk_wait_us(u64 now)
++{   /* how long to sleep before the deferred send */
++    if (g_dsk_at <= now) return 0u;
++    u64 w = g_dsk_at - now;
++    if (w > DSK_SLEEP_MAX_US) { w = DSK_SLEEP_MAX_US; g_dsk_cap++; }   /* GUARD: DSK_SLEEP_MAX_US, counted dsk_cap= */
++    return (u32)w;
++}
++static void dsk_learn(u64 end, u32 ok, u32 radio, u32 len)
++{   /* an edge lies between the previous row's end and this row's end -> store the previous end. With the pre-send pipeline the
++     * previous end is ~this row's capture start, so the estimate is 0..1 window LATE (host test: 29 and 35 ms on 40 ms windows) */
++    if (!ok || !radio) return;
++    u32 ec = len <= 16u;   /* THE fix: empty window = 16-byte reply (fix21 had len == 0u, never true) */
++    if (g_dsk_first) {
++        g_dsk_first = 0u;
++        if (ec) { g_dsk_adj += 10000; g_dsk_early++; } else g_dsk_adj -= 200;   /* woke inside the empty run: later; else creep earlier */
++        if (g_dsk_adj > DSK_ADJ_MAX) { g_dsk_adj = DSK_ADJ_MAX; g_dsk_clamp++; }
++        if (g_dsk_adj < DSK_ADJ_MIN) { g_dsk_adj = DSK_ADJ_MIN; g_dsk_clamp++; }   /* GUARD: adj clamp, counted dsk_clamp= */
++    }
++    if (g_dsk_prev_ec < 2u && g_dsk_prev_ec != ec) {
++        u32 t = ec ? 0u : 1u; g_dsk_U[t][g_dsk_i[t] & 7u] = g_dsk_prev_end; g_dsk_i[t] = (g_dsk_i[t] + 1u) & 7u; g_dsk_n[t]++;
++    }
++    g_dsk_prev_ec = ec; g_dsk_prev_end = end;
++}
++static void dsk_set(u32 on)
++{   /* set-deadskip: learned edges are kept, the wake trim starts again */
++    g_dsk_on = on ? 1u : 0u; g_dsk_adj = 0; g_dsk_first = 0u;
++}
++/* DSK-END */
+ static u32 wt_commit(const struct wt_rcv *r, int pre_used, int radio, u32 a3, u32 qd, u32 cap_us)
+ {
+     if (!g_wt_on) { g_wt_cur_seq = 0; return 0; }
+@@ -741,6 +813,7 @@
+     w->seq = seq; w->t_req0 = r->req0; w->t_rx0 = r->rx0; w->t_hdr = r->hdr; w->t_end = r->end;
+     w->send_us = (u32)(r->req1 - r->req0); w->ncall = r->ncall;
+     for (u32 i = 0; i < WT_CALLS; i++) w->d[i] = r->d[i];
++    dsk_learn(r->end, r->ok, (u32)radio, r->len);   /* cheapfix B */
+     w->gain = r->gain; w->gain_ok = r->gain_ok; w->bytes = r->len; w->status = r->status; w->cmd = r->cmd; w->a3 = a3;
+     w->radio = (u32)radio; w->pre = (u32)pre_used; w->ok = r->ok; w->qd = qd; w->cap_us = cap_us;
+     w->amask = g_wt_amask; w->a4act = g_a4_on ? g_a4.cand[g_a4.act < g_a4.nc ? g_a4.act : 0u] : 0u;   /* fix25 */
+@@ -1317,6 +1390,10 @@
+     p = buf_str(p, "temp_c=");    p = buf_s64(p, tc);                  p = buf_str(p, "\n");
+     p = buf_str(p, "frames=");    p = buf_u64(p, frames);              p = buf_str(p, "\n");
+     p = buf_str(p, "uptime_s=");  p = buf_u64(p, uptime_s);            p = buf_str(p, "\n");
++    p = buf_str(p, "deadskip="); p = buf_u64(p, g_dsk_on); p = buf_str(p, " dsk_n="); p = buf_u64(p, g_dsk_nskip);   /* cheapfix B */
++    p = buf_str(p, " dsk_ms="); p = buf_u64(p, g_dsk_skip_us / 1000u); p = buf_str(p, " dsk_early="); p = buf_u64(p, g_dsk_early);
++    p = buf_str(p, " dsk_edges="); p = buf_u64(p, g_dsk_n[0]); p = buf_str(p, "/"); p = buf_u64(p, g_dsk_n[1]);
++    p = buf_str(p, " dsk_badlen="); p = buf_u64(p, g_dsk_badlen); p = buf_str(p, " dsk_cap="); p = buf_u64(p, g_dsk_cap); p = buf_str(p, "\n");
+     p = buf_str(p, "die=Sparrow2-USB3-5G\n");
+     p = buf_str(p, "air_model=Sparrow2-Internal-SDR\n");
+     p = buf_str(p, "air_sw=s2-ap-hook-v2\n");
+@@ -2695,6 +2772,8 @@
+                             u32 v = (u32)parse_dec(line + 19); if (v >= 100000u && v <= 3000000u) g_wt_seedP = v;   /* fix18: seed us for edge numbering */
+                         } else if (starts_with(line, "set-wintime ")) {
+                             g_wt_on = (u32)parse_dec(line + 12) ? 1u : 0u;   /* fix18 */
++                        } else if (starts_with(line, "set-deadskip ")) {
++                            dsk_set((u32)parse_dec(line + 13));   /* cheapfix B: 1 = hold pre-sent requests through the predicted empty run */
+                         } else if (starts_with(line, "set-presend ")) {
+                             g_presend = (u32)parse_dec(line + 12) ? 1u : 0u;
+                         } else if (starts_with(line, "set-sleep ")) {
+@@ -2831,11 +2910,20 @@
+                 if (nrad) { g_rx_q.cmd = req_cmd(nam); g_rx_q.a0 = g_win_units << 16; g_rx_q.a1 = nam; g_rx_q.a2 = req_a2(nam, g_skip_pairs); g_rx_q.a3 = nsf; }
+                 else      { g_rx_q.cmd = CMD_IQ_CAPTURE; g_rx_q.a0 = 0x00103100u; g_rx_q.a1 = ANALOG_IQ_BYTES; g_rx_q.a2 = nam; g_rx_q.a3 = nsf; }
+                 g_rx_buf = g_bufs[(g_wr + 1u) % NBUF]; g_rx_freq = cur_freq; g_rx_ant = cur_ant;
+-                if (s2_send(fd, g_rx_q.cmd, g_rx_q.a0, g_rx_q.a1, g_rx_q.a2, g_rx_q.a3) == 0) g_rx_pend = 1;
++                u64 dsk_at = nrad ? dsk_wake_at(now_us(), (u32)(((u64)g_win_units * 8192u * 1000u) / 15360u)) : 0u;   /* cheapfix B */
++                if (dsk_at) { g_dsk_def = 1u; g_dsk_at = dsk_at; }   /* sent after the collect below */
++                else if (s2_send(fd, g_rx_q.cmd, g_rx_q.a0, g_rx_q.a1, g_rx_q.a2, g_rx_q.a3) == 0) g_rx_pend = 1;
+             }
+             u64 tc1b = now_us();
+             while (g_inn > (dispatched ? (int)g_nw - 1 : 0)) collect_oldest();   /* fix11: oldest result (nw=1: window k-1 as fix10) */
+             struct wres res; carry_take(&res);
++            if (g_dsk_def) {   /* cheapfix B: deferred request, sent at the predicted end of the empty run */
++                g_dsk_def = 0u;
++                u32 w = dsk_wait_us(now_us());
++                if (w) { sleep_us(w); g_dsk_skip_us += w; }
++                g_dsk_nskip++; g_dsk_first = 1u;
++                if (s2_send(fd, g_rx_q.cmd, g_rx_q.a0, g_rx_q.a1, g_rx_q.a2, g_rx_q.a3) == 0) g_rx_pend = 1;
++            }
+             u64 tc2 = now_us();
+             if (g_radio_bad) {
+                 g_radio_bad = 0; g_radio_demod = 0; g_radio_fb = 1; g_radio_fb_why = "bad-reply";
+@@ -2883,7 +2971,7 @@
+             wt_service(now_us());   /* fix18 */
+             acc[11] += tsl; acc[12] += tpr; acc[13] += now_us() - tc3;   /* sleep, probe, whole post-join block */
+             if (++n == 20) {
+-                char tb[1536], *tp = tb;
++                char tb[2048], *tp = tb;   /* cheapfix B: +~200 B of dsk_ fields */
+                 tp = buf_str(tp, "fix12 windows=20 us_avg:");
+                 tp = buf_str(tp, " period="); tp = buf_u64(tp, acc[10] / 19);
+                 tp = buf_str(tp, " cap_step="); tp = buf_u64(tp, acc[3] / 20);
+@@ -2917,6 +3005,11 @@
+                 tp = buf_str(tp, " miss_total="); tp = buf_u64(tp, g_pre_miss);
+                 tp = buf_str(tp, " win_units="); tp = buf_u64(tp, g_win_units);
+                 tp = buf_str(tp, " presend_on="); tp = buf_u64(tp, g_presend);
++                tp = buf_str(tp, " deadskip="); tp = buf_u64(tp, g_dsk_on); tp = buf_str(tp, " dsk_n="); tp = buf_u64(tp, g_dsk_nskip);   /* cheapfix B */
++                tp = buf_str(tp, " dsk_ms="); tp = buf_u64(tp, g_dsk_skip_us / 1000u); tp = buf_str(tp, " dsk_early="); tp = buf_u64(tp, g_dsk_early);
++                tp = buf_str(tp, " dsk_adj_us="); tp = buf_s64(tp, g_dsk_adj); tp = buf_str(tp, " dsk_edges="); tp = buf_u64(tp, g_dsk_n[0]);
++                tp = buf_str(tp, "/"); tp = buf_u64(tp, g_dsk_n[1]); tp = buf_str(tp, " dsk_badlen="); tp = buf_u64(tp, g_dsk_badlen);
++                tp = buf_str(tp, " dsk_cap="); tp = buf_u64(tp, g_dsk_cap); tp = buf_str(tp, " dsk_clamp="); tp = buf_u64(tp, g_dsk_clamp);
+                 tp = buf_str(tp, " sleep_radio_ms="); tp = buf_u64(tp, g_sleep_radio);
+                 tp = buf_str(tp, " workers="); tp = buf_u64(tp, g_nw);
+                 tp = buf_str(tp, " job_t0="); tp = buf_u64(tp, g_job_n[0] ? g_job_sum[0] / g_job_n[0] : 0);

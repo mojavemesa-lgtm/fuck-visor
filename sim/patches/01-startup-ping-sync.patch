@@ -1,0 +1,83 @@
+--- a/sim/s2_sdr_daemon_fix30.c
++++ b/sim/s2_sdr_daemon_fix30.c
+@@ -610,6 +610,60 @@
+     g_wt_rcv.len = rsp->len; g_wt_rcv.status = rsp->status; g_wt_rcv.cmd = cmd; g_wt_rcv.ok = (r == 0);
+     return r;
+ }
++/* cheapfix A (sim/patches/01-startup-ping-sync.patch, 12-08): daemon-only restart.
++ * fix28's startup drain reads EP_IN until it is quiet for RESYNC_QUIET_MS (200 ms), then ONE ping must read its own reply.
++ * Hole: a request of the killed daemon that the hook has NOT answered yet (pre-sent capture still in capture/demod: the
++ * capture alone may wait up to 500 ms timeout + 72 ms gate wait, hook_m7fast.c:620-660) leaves the pipe quiet for > 200 ms,
++ * the drain stops, and its reply then lands in front of the ping reply -> header cmd != PING -> "ping failed" -> exit.
++ * Fix: after the drain, send the ping and read replies until the PING header comes; every whole earlier reply (good magic)
++ * is read away by its own length and counted. Bytes that are not a header (mid-reply) -> s2_resync and ping again.
++ * All of it is logged to stderr and shown in analog.status (startup_*). */
++#define START_PING_MS 3000u          /* whole budget for the startup ping (the old single ping also had 3 s) */
++#define START_PING_SENDS 3u          /* GUARD: pings sent at most; only mid-reply junk makes a 2nd one; named on stderr when hit */
++#define START_SKIP_MAX_B 4000000u    /* GUARD: a stale header claiming more than this is junk, not a reply (largest real ~163 KB) */
++static u32 g_start_sends, g_start_skip_n, g_start_mid_n; static u64 g_start_skip_b;
++static int s2_startup_ping(int fd, struct odji_rsp *rsp, void *pinfo, u32 psz)
++{
++    static u8 junk[65536];
++    char b[200], *p;
++    s2_resync(fd, "startup");
++    u64 t_end = now_us() + (u64)START_PING_MS * 1000u;
++    for (u32 s = 1u; s <= START_PING_SENDS; s++) {
++        g_start_sends = s;
++        if (s2_send(fd, CMD_PING, 0, 0, 0, 0) != 0) { err_str("cheapfix A: startup ping: request send failed\n"); return -1; }
++        for (;;) {
++            u64 now = now_us();
++            if (now >= t_end) { err_str("cheapfix A: startup ping: no PING reply within START_PING_MS (3 s)\n"); return -1; }
++            u32 tmo = (u32)((t_end - now) / 1000u) + 1u;
++            if (bulk_read_exact(fd, (u8 *)rsp, sizeof *rsp, tmo) != 0) { err_str("cheapfix A: startup ping: header read failed/timed out\n"); return -1; }
++            if (rsp->magic == ODJI_MAGIC && rsp->cmd == CMD_PING && rsp->len <= psz) {
++                if (rsp->len && bulk_read_exact(fd, (u8 *)pinfo, rsp->len, tmo) != 0) { err_str("cheapfix A: startup ping: payload read failed\n"); return -1; }
++                if (s > 1u) s2_resync(fd, "startup-tail");   /* an earlier ping's reply may still come: drop it before the main loop */
++                p = buf_str(b, "cheapfix A: startup ping ok: sends="); p = buf_u64(p, s); p = buf_str(p, " stale_replies_skipped=");
++                p = buf_u64(p, g_start_skip_n); p = buf_str(p, " ("); p = buf_u64(p, g_start_skip_b); p = buf_str(p, " B) midreply_resyncs=");
++                p = buf_u64(p, g_start_mid_n); p = buf_str(p, "\n"); err_str(b);
++                return 0;
++            }
++            if (rsp->magic == ODJI_MAGIC && rsp->cmd != CMD_PING && rsp->len <= START_SKIP_MAX_B) {   /* a whole stale reply: read it away */
++                u32 left = rsp->len;
++                while (left) { u32 c = left > sizeof junk ? (u32)sizeof junk : left; if (bulk_read_exact(fd, junk, c, tmo) != 0) break; left -= c; }
++                g_start_skip_n++; g_start_skip_b += sizeof *rsp + (rsp->len - left);
++                p = buf_str(b, "cheapfix A: startup ping: skipped stale reply cmd="); p = buf_u64(p, rsp->cmd); p = buf_str(p, " len="); p = buf_u64(p, rsp->len);
++                p = buf_str(p, left ? " (CUT SHORT: read timed out)\n" : "\n"); err_str(b);
++                if (left) { s2_resync(fd, "startup-cut"); break; }
++                continue;
++            }
++            /* not a reply header (mid-reply bytes, or a header past START_SKIP_MAX_B): out of step -> drain, ping again */
++            g_start_mid_n++;
++            if (rsp->magic == ODJI_MAGIC) err_str("cheapfix A: startup ping: GUARD START_SKIP_MAX_B or ping len > buffer (header len too big), resync + ping again\n");
++            else err_str("cheapfix A: startup ping: mid-reply bytes (no header), resync + ping again\n");
++            s2_resync(fd, "startup-mid");
++            break;
++        }
++    }
++    err_str("cheapfix A: startup ping: GUARD START_PING_SENDS hit (3 pings, stream never in step)\n");
++    return -1;
++}
+ 
+ static s64 wt_mod(s64 a, s64 m) { s64 r = a % m; return r < 0 ? r + m : r; }
+ 
+@@ -1343,6 +1397,8 @@
+         p = buf_str(p, " usb_resync_last="); p = buf_str(p, g_usb_resync_why); p = buf_str(p, " usb_resync_errno=-"); p = buf_u64(p, (u64)(-g_usb_resync_err));
+         p = buf_str(p, " usb_resync_guard="); p = buf_u64(p, g_usb_resync_guard); p = buf_str(p, " m7_failtest_armed="); p = buf_u64(p, (u64)g_m7_failtest); p = buf_str(p, "\n");
+     }
++    p = buf_str(p, "startup_ping_sends="); p = buf_u64(p, g_start_sends); p = buf_str(p, " startup_stale_skipped="); p = buf_u64(p, g_start_skip_n);
++    p = buf_str(p, " startup_stale_bytes="); p = buf_u64(p, g_start_skip_b); p = buf_str(p, " startup_midreply="); p = buf_u64(p, g_start_mid_n); p = buf_str(p, "\n");   /* cheapfix A */
+     if (g_radio_fb) { p = buf_str(p, "demod_fallback_reason="); p = buf_str(p, g_radio_fb_why); p = buf_str(p, "\n"); }
+     write_file_atomic(PATH_ANALOG_TMP, PATH_ANALOG_ST, buf, (size_t)(p - buf));
+ }
+@@ -2457,8 +2513,8 @@
+ 
+     struct odji_rsp rsp;
+     u32 pinfo[8] = {0};
+-    s2_resync(fd, "startup");   /* fix28 12-08b: a killed daemon may leave its pre-sent reply (+R32) queued; the ping must read its own reply */
+-    if (s2_cmd(fd, CMD_PING, 0, 0, 0, 0, &rsp, pinfo, sizeof(pinfo), 3000) != 0) {
++    /* fix28 12-08b drain + cheapfix A: skip replies of the killed daemon's still-unanswered requests until the ping's own reply */
++    if (s2_startup_ping(fd, &rsp, pinfo, sizeof(pinfo)) != 0) {
+         err_str("ERROR: Sparrow2 AP hook ping failed\n");
+         close_sparrow2_bulk10(fd);
+         return 1;
