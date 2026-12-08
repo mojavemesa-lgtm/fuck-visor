@@ -73,6 +73,35 @@ Spectrum view at the same tune with the transmitter off:
 Transmitter settings for the clean colour picture (ESP32-S3 shell, these are now the defaults): `bars offset 0`,
 `bars fields 1`, deviation 6 MHz p-p, burst 40 IRE; goggles analog gain 17, about 3 inches apart, about -38 dBm.
 
+## Findings 2026-12-08: the dead third, the stall, antennas (tried vs untested)
+
+**Dead third.** The stock radio firmware runs a free 507 ms cycle (gain state byte 0x0a -> 0x2b -> 0xec). In the 0xec phase
+the receiver hears almost nothing: the RX power registers 0x52041018/1c drop about 10,000x while channel, antenna, gain-record
+and RXDFE config words stay the same. Truly dead time is about 105-145 ms per cycle; the rest of 0xec still gives pictures.
+- It is not the goggles transmitting: the public FCC SAR filing shows only two 0.5 ms TX bursts per 10.13 ms frame.
+- It is receiver-wide: ANT0, ANT1, ANT2, ANT3 alone and masks 0x03, 0x0c, 0x0f are all 82-86 % empty in 0xec.
+  ANT2 (mask 0x04) is the best single chain (about 7.6-7.9 picture windows/s); every other mask roughly halves windows/s.
+  A fork's report that ANT3 avoids the gap did not reproduce here.
+- Tried, no help: holding the gain table on one step (the byte is a phase marker, pictures/s unchanged); skipping requests
+  in the dead phase (-23 %, live time per cycle is fixed); retune pokes; a scan-slot flag flip; a NOP/early return in the
+  bring-up code (the latter killed the radio until restored); coasting decoder lock through gaps (neutral).
+- Untested, ranked: check whether the cycle edges are whole multiples of a 5.634 ms or 10.13 ms frame (offline, from logs);
+  a line-addressed frame store that shows the last good line per row; a link-context gain lock with RMS feedback
+  (byte +0x11 of the link block, as one fork does); a wideband capture during 0xec with a carrier on (did the LO move or
+  is the input muted?); compare bring-up image sets with another group whose cycle is 525 ms; find the 507 ms timer in
+  a radio code dump.
+
+**Stall.** After about 106-249 s of capturing (not constant; one run ran 446 s clean) the RX-dump DMA write pointer
+0x5002005c drops to 0 and stays there; nothing else in the watched registers changes, and the first change lands at the
+first capture after an empty window in the dead phase. The radio still answers. Only a full bring-up cures it
+(`tools/swap_daemon.sh`-style, about 45 s).
+- Tried, no help: re-arming the DMA, re-tune, bandwidth change and RESTORE_DIGITAL from inside the daemon (0 recoveries in
+  594 s; the hook already re-arms the descriptor per capture); resending settings; daemon-only restart (loses the AP hook).
+  Ruled out: USB hang, read flooding, the extra re-arm flag.
+- Untested, ranked: run the full radio restart on the goggles themselves when the pointer reads 0 (no PC round trip);
+  find what feeds the DMA rather than the pointer; let the hook report a DMA-start timeout as an error; avoid requesting
+  a capture right after an empty window in the dead phase.
+
 ## What was used
 - DJI Goggles 3, firmware 01.00.1600 (build 38460, product `e3t_zv902`), root ADB via tinkerglass / toolya.
 - OpenDJI (LAP87) for the receiver: loads a hook onto the Sparrow2 die, widens the band to 5470-5969 MHz, captures I/Q,
@@ -98,7 +127,7 @@ You can brick or damage the goggles; everything here is at your own risk. A powe
 - Find the real cause of the colour moire at -25 dBc audio (still unproven; a real analog VTX would settle it); only then write a notch if it is the goggles chain.
 - Replay of real I/Q showed fix 4 logic faults (stale block, shifted bars, junk bands); the standard build still contains that logic: re-test it with `sim/replay.c` and on air.
 - Explain the 1.3-5.4 ms start-up disturbance of every capture window (fix 6 only hides it); carry line phase across windows.
-- Radio gate (the main speed limit): keep the receiver active continuously. See `notes/radio-gate.md`: dump and read the radio code from your own goggles, then patch at bring-up and re-run `gate-scan 4000` (success = the 507 ms cycle disappears). Gain bytes, antenna choice and retuning are already ruled out.
+- Radio gate / dead third (the main speed limit; see the 2026-12-08 findings above): keep the receiver active continuously. See `notes/radio-gate.md`: dump and read the radio code from your own goggles, then patch at bring-up and re-run `gate-scan 4000` (success = the 507 ms cycle disappears). Gain bytes, antenna choice and retuning are already ruled out.
 - Find the cause of the "slow state" (about 2 updates/s until restart).
 - The decoder drops H-sync lock in every receive gap; ideas for coasting through it: `notes/research/gap-tolerant-decode.md` (untried).
 - Speed: faster demod maths, the 3.2 MB/s payload read, 12 % unlocked radio frames, signal level reading in radio mode.
