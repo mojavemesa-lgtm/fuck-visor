@@ -1,0 +1,725 @@
+diff -ruN a/sdr/s2_sdr_daemon.c b/sdr/s2_sdr_daemon.c
+--- a/sdr/s2_sdr_daemon.c	2026-01-01 00:00:00.000000000 -0800
++++ b/sdr/s2_sdr_daemon.c	2026-01-01 00:00:00.000000000 -0800
+@@ -426,7 +426,7 @@
+  * main loop can send the NEXT capture request before it joins the worker (see notes/fix10.md).
+  * g_t_* = per-stage timestamps (us) of the last command, read by the timing block. */
+ static u64 now_us(void);
+-static u64 g_t_req0, g_t_req1, g_t_rx0, g_t_hdr, g_t_end;
++static u64 g_t_req0, g_t_req1, g_t_rx0, g_t_hdr, g_t_end, g_t_rh;   /* g_t_rh: fix12, send start -> header done, contiguous */
+ static int s2_send(int fd, u32 cmd, u32 a0, u32 a1, u32 a2, u32 a3)
+ {
+     struct odji_req req = { ODJI_MAGIC, cmd, a0, a1, a2, a3 };
+@@ -440,6 +440,7 @@
+     g_t_rx0 = now_us();
+     if (bulk_read_exact(fd, (u8 *)rsp, sizeof(*rsp), tmo) != 0) return -1;
+     g_t_hdr = now_us();
++    g_t_rh = g_t_hdr - g_t_req0;   /* req0 is still this reply's request (the next send comes later) */
+     if (rsp->magic != ODJI_MAGIC || rsp->cmd != cmd) return -1;
+     if (rsp->len > 0) {
+         if (!payload || rsp->len > max_len) return -1;
+@@ -554,10 +555,11 @@
+ static u32 g_skip_pairs = 82944u; /* 5.4 ms @ 15.36 MSPS; fix6 start-up blanking */
+ /* fix11: one demod state per worker thread (g_dm[slot]); g_dp = state of the window published last
+  * (used by render_canvas / status). process_iq_frame (raw path, always slot 0, runs alone) uses g_dm[0]. */
+-static fm_cvbs_demod_t g_dm[2];
++#define MAXW 3   /* fix12: max demod worker threads (slots, tickets) */
++static fm_cvbs_demod_t g_dm[MAXW];
+ static fm_cvbs_demod_t *g_dp = &g_dm[0];
+ #define g_demod (*g_dp)
+-static int g_dinit[2];
++static int g_dinit[MAXW];
+ /* fix9: opt-in on-radio FM demod (CMD_FM_DEMOD). Default 0 = raw I/Q path, identical to fix8. */
+ static volatile int g_radio_demod;      /* 1 = use CMD_FM_DEMOD while locked/holding */
+ static int g_radio_fb;                  /* 1 = radio path failed, fell back to raw */
+@@ -1290,7 +1292,9 @@
+ /* fix11: three capture buffers (window k in buffer k % 3; freed when its job is collected, before window k+3) */
+ static u8 g_iq_buf2[ANALOG_IQ_BYTES];
+ static u8 g_iq_buf3[ANALOG_IQ_BYTES];
+-static u8 *g_bufs[3] = { g_iq_buf, g_iq_buf2, g_iq_buf3 };
++static u8 g_iq_buf4[ANALOG_IQ_BYTES];
++#define NBUF (MAXW + 1)   /* fix12: nw jobs in flight + the buffer being captured */
++static u8 *g_bufs[NBUF] = { g_iq_buf, g_iq_buf2, g_iq_buf3, g_iq_buf4 };
+ static u32 g_wr;
+ static int g_pend;
+ static struct wjob g_pj;
+@@ -1300,22 +1304,25 @@
+     u32 tk;
+     u64 job_us, dem_us, t_start, t_end, wait_us;
+ };
+-static struct wslot g_ws[2];
++static struct wslot g_ws[MAXW];
+ static volatile u32 g_wexit;
+ static volatile u32 g_pub = 1u;    /* ticket allowed to run phase 2 next */
+ static u32 g_tk_next = 1u;
+-static u32 g_nw = 2u;              /* set-workers 1|2 */
+-static int g_inq[2], g_inn;        /* slots in flight, oldest first */
+-static int g_raw_infl, g_seed1;
++static u32 g_nw = 2u;              /* set-workers 1|2|3 */
++static u32 g_gate = 1u;            /* fix12: set-gate 1 = WAIT_ACTIVE flag in radio-demod requests (fix11), 0 = off */
++static u32 g_w_started;            /* bitmask of worker threads started (worker 2 starts lazily) */
++static int g_inq[MAXW], g_inn;        /* slots in flight, oldest first */
++static int g_raw_infl;
++static u32 g_seed;                 /* fix12: bit i = slot i must copy its demod state from g_dm[0] before its next job */
+ static struct wres g_carry;
+ static u64 g_acc[16];
+-static u64 g_job_sum[2]; static u32 g_job_n[2];
++static u64 g_job_sum[MAXW]; static u32 g_job_n[MAXW];
+ static u32 g_join_blk, g_slot_busy;
+ static u32 frames, hsync;
+ static int ever_had_cvbs;
+ static u64 last_cvbs_us, last_st_us;
+ static struct diversity_ctx div;
+-static u8 g_wstack[2][1u << 20] __attribute__((aligned(16)));
++static u8 g_wstack[MAXW][1u << 20] __attribute__((aligned(16)));
+ #ifdef HOSTTEST
+ static u32 g_host_spin_us;
+ #define HOST_LOG_N 4096u
+@@ -1414,6 +1421,7 @@
+ }
+ static __attribute__((noinline)) void worker_main0(void) { worker_loop(0); }
+ static __attribute__((noinline)) void worker_main1(void) { worker_loop(1); }
++static __attribute__((noinline)) void worker_main2(void) { worker_loop(2); }
+ 
+ #ifdef HOSTTEST
+ extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
+@@ -1449,7 +1457,7 @@
+ static void carry_clear(void) { g_carry.valid = 0; g_carry.probe = 0; g_carry.sleep = 0; }
+ static void collect_oldest(void)
+ {
+-    int si = g_inq[0]; g_inq[0] = g_inq[1]; g_inn--;
++    int si = g_inq[0]; for (int i = 1; i < g_inn; i++) g_inq[i - 1] = g_inq[i]; g_inn--;
+     struct wslot *ws = &g_ws[si];
+     if (!__atomic_load_n(&ws->done, __ATOMIC_ACQUIRE)) { g_join_blk++; while (!__atomic_load_n(&ws->done, __ATOMIC_ACQUIRE)) sleep_us(100); }
+     __atomic_thread_fence(__ATOMIC_ACQUIRE);
+@@ -1460,6 +1468,29 @@
+     g_job_sum[si] += ws->job_us; g_job_n[si]++;
+ }
+ static void quiesce_all(void) { while (g_inn > 0) collect_oldest(); }
++static s64 start_thread(void (*fn)(void), void *stack_top);
++static void worker_start(u32 i)
++{
++    static void (*const fns[MAXW])(void) = { worker_main0, worker_main1, worker_main2 };
++    if (g_w_started >> i & 1u) return;
++    if (start_thread(fns[i], g_wstack[i] + sizeof(g_wstack[i])) <= 0) { err_str("worker clone failed\n"); return; }
++    g_w_started |= 1u << i;
++}
++/* fix12: change the worker count (1..MAXW). Joins everything, moves the latest demod state to slot 0,
++ * marks slots 1.. for re-seeding from it, starts the extra thread if needed. */
++static int set_workers(u32 w)
++{
++    if (w < 1u || w > MAXW) return -1;
++    quiesce_all();
++    for (u32 i = 1; i < w; i++) worker_start(i);
++    if (!(g_w_started >> (w - 1u) & 1u)) return -1;   /* thread start failed: keep old count */
++    if (w != g_nw) {
++        if (g_dp != &g_dm[0]) { copy_demod(&g_dm[0], g_dp); g_dinit[0] = 1; g_dp = &g_dm[0]; }
++        g_seed = ~1u;
++    }
++    g_nw = w;
++    return 0;
++}
+ static int carry_take(struct wres *out)
+ {
+     if (!g_carry.valid) { out->valid = 0; return 0; }
+@@ -1470,19 +1501,19 @@
+     int raw = !g_pj.radio;
+     if (raw || g_raw_infl) quiesce_all();   /* raw path uses shared spectrum state: run alone */
+     if (!raw) g_raw_infl = 0;
+-    int si = raw ? 0 : (g_nw >= 2u ? (int)(g_tk_next & 1u) : 0);
++    int si = raw ? 0 : (int)(g_tk_next % g_nw);   /* fix12: round-robin by ticket over nw slots */
+     for (;;) {   /* GUARD: slot-busy wait, counted as slot_busy in timing.txt (normally 0: we join down to nw-1 before dispatch), 2026-12-07 */
+         int busy = 0;
+         for (int i = 0; i < g_inn; i++) if (g_inq[i] == si) busy = 1;
+         if (!busy) break;
+         g_slot_busy++; collect_oldest();
+     }
+-    if (!raw && si == 1 && g_seed1) {       /* state handover after a raw job / worker-count change */
++    if (!raw && si > 0 && (g_seed >> si & 1u)) {   /* state handover after a raw job / worker-count change */
+         quiesce_all();
+-        if (g_dinit[0]) { copy_demod(&g_dm[1], &g_dm[0]); g_dinit[1] = 1; }
+-        g_seed1 = 0;
++        if (g_dinit[0]) { copy_demod(&g_dm[si], &g_dm[0]); g_dinit[si] = 1; } else g_dinit[si] = 0;
++        g_seed &= ~(1u << si);
+     }
+-    if (raw) { g_raw_infl = 1; g_seed1 = 1; }
++    if (raw) { g_raw_infl = 1; g_seed = ~1u; }
+     struct wslot *ws = &g_ws[si];
+     ws->j = g_pj; ws->tk = g_tk_next++; __atomic_store_n(&ws->done, 0u, __ATOMIC_RELAXED);
+     __atomic_thread_fence(__ATOMIC_RELEASE);
+@@ -1499,6 +1530,382 @@
+     g_rx_have = 1;
+ }
+ 
++
++/* ======================= fix13 additions (all default OFF; no command given = fix12 behaviour) =======================
++ * 1. gate-scan N   : measure the radio RX active/idle cycle with 1 ms CMD_SCAN_CH probes (see run_gate_scan)
++ * 2. set-phase 1   : time radio-demod requests from a running phase estimate (see struct phase_st)
++ * 3. mem-survey    : READ-ONLY survey of SHARERAM 0x73000000..0x73400000 via CMD_READ_MEM (decides set-double; see notes/fix13.md)
++ * set-double is NOT implemented (no safe second buffer known; reuse variant does not fit ~51 ms) - notes/fix13.md. */
++
++static u64 isqrt64(u64 x)
++{
++    u64 r = 0, b = 1ULL << 62;
++    while (b > x) b >>= 2;
++    while (b) { if (x >= r + b) { x -= r + b; r = (r >> 1) + b; } else r >>= 1; b >>= 2; }
++    return r;
++}
++
++/* ---- 1. gate-scan: analysis (pure, host-testable) ---- */
++#define GS_MAX 4096   /* GUARD: static sample-array size (4096 probes ~ >5 s at ~1.2 ms/probe); scan stops when full; 2026-12-08 */
++#define GS_EDGES 64
++struct gs_res {
++    u32 ok;                   /* 1 = a cycle was found */
++    u32 n, thr, rmin, rmax;   /* samples, threshold, min/max of max(rms2,rms3) (x100) */
++    u32 nrise, nfall;
++    u64 period_us, per_min, per_max, active_us, off_us;
++    u64 last_rise_us;         /* absolute now_us() clock */
++    u64 rise[GS_EDGES], fall[GS_EDGES];
++};
++/* t[i] = probe midpoint (us, any clock), r[i] = max(rms2,rms3) x100. Edge = midpoint between the two samples around the change. */
++static void gs_analyze(const u64 *t, const u32 *r, u32 n, struct gs_res *o)
++{
++    u8 *z = (u8 *)o; for (size_t i = 0; i < sizeof(*o); i++) z[i] = 0;
++    o->n = n;
++    if (n < 8u) return;
++    u32 mn = 0xffffffffu, mx = 0;
++    for (u32 i = 0; i < n; i++) { if (r[i] < mn) mn = r[i]; if (r[i] > mx) mx = r[i]; }
++    o->rmin = mn; o->rmax = mx;
++    if (mx < 2u * (mn ? mn : 1u)) return;                      /* no bimodal signal: continuous or all muted */
++    o->thr = (u32)isqrt64((u64)(mn ? mn : 1u) * (u64)mx);      /* geometric mean of low and high level */
++    u32 st = r[0] >= o->thr;
++    for (u32 i = 1; i + 1u < n; i++) {
++        u32 a = r[i] >= o->thr;
++        if (a != st && (r[i + 1u] >= o->thr) == a) {            /* change must persist for 2 samples (glitch filter) */
++            u64 te = (t[i - 1u] + t[i]) / 2u;
++            if (a) { if (o->nrise < GS_EDGES) o->rise[o->nrise] = te; o->nrise++; }
++            else   { if (o->nfall < GS_EDGES) o->fall[o->nfall] = te; o->nfall++; }
++            st = a;
++        }
++    }
++    u32 nr = o->nrise < GS_EDGES ? o->nrise : GS_EDGES, nf = o->nfall < GS_EDGES ? o->nfall : GS_EDGES;
++    if (nr < 2u || nf < 1u) return;
++    u64 pmin = ~0ULL, pmax = 0;
++    for (u32 i = 1; i < nr; i++) { u64 d = o->rise[i] - o->rise[i - 1u]; if (d < pmin) pmin = d; if (d > pmax) pmax = d; }
++    o->period_us = (o->rise[nr - 1u] - o->rise[0]) / (nr - 1u);
++    o->per_min = pmin; o->per_max = pmax;
++    u64 as = 0, ac = 0, os = 0, oc = 0;
++    for (u32 i = 0; i < nr; i++) for (u32 j = 0; j < nf; j++) if (o->fall[j] > o->rise[i]) { as += o->fall[j] - o->rise[i]; ac++; break; }
++    for (u32 j = 0; j < nf; j++) for (u32 i = 0; i < nr; i++) if (o->rise[i] > o->fall[j]) { os += o->rise[i] - o->fall[j]; oc++; break; }
++    if (ac) o->active_us = as / ac;
++    if (oc) o->off_us = os / oc;
++    o->last_rise_us = o->rise[nr - 1u];
++    o->ok = 1;
++}
++
++/* ---- 2. phase tracker (pure, host-testable) ----
++ * E = estimated absolute time (now_us clock) of one ACTIVE-phase start; P = cycle period. Edges at E + k*P.
++ * A capture is aimed to START at E + margin + k*P. Sync (gated) requests use the hook's own wait-for-active loop
++ * and teach E: capture start S = header_time - capture_len - TAIL; the hook finds the open gate up to ~10 ms late
++ * (1 ms probe + 8 ms delay steps), so E = S - LATE. Every sync_n windows (and after any short reply) one gated window
++ * re-syncs. Between syncs the request carries NO wait-for-active flag and is sent at the planned time. */
++#define PH_TAIL_US 1000u    /* capture end -> header sent (rms scan etc.), guess */
++#define PH_LATE_US 4000u    /* mean lateness of the hook's gate detection, guess */
++struct phase_st {
++    u32 on, valid, margin, sync_n, since, force, freq, best_len;
++    u32 P, L;                 /* period (us), request-send -> capture-start latency (us) */
++    u64 E;
++    /* counters for timing.txt (reset every 20 windows) */
++    u32 n_sync, n_ungated, n_part, n_wait, n_err; s64 err_sum; u64 wait_sum;
++};
++static struct phase_st g_ph = { 0, 0, 4000u, 10u, 0, 0, 0, 0, 110000u, 3000u, 0, 0, 0, 0, 0, 0, 0, 0 };
++static u32 g_gscan_ms, g_memsurvey;
++static s64 g_ph_last_err;
++
++static int ph_next_gated(const struct phase_st *p) { return !(p->valid && p->since < p->sync_n && !p->force); }
++/* absolute time at which the (ungated) request must be sent so the capture starts at the next planned slot */
++static u64 ph_send_at(const struct phase_st *p, u64 now)
++{
++    u64 base = p->E + p->margin;
++    u64 need = now + p->L;
++    u64 k = need <= base ? 0 : (need - base + p->P - 1u) / p->P;
++    return base + k * p->P - p->L;
++}
++static s64 ph_round_div(s64 a, s64 b) { return (a >= 0 ? a + b / 2 : a - b / 2) / b; }
++/* call right after a reply was received. gated = request carried WAIT_ACTIVE. returns signed phase error (us) for gated syncs, 0 otherwise */
++static s64 ph_after_reply(struct phase_st *p, int gated, u32 rsp_len, u64 t_send, u64 t_hdr, u32 cap_us)
++{
++    s64 err = 0;
++    u64 S = t_hdr - cap_us - PH_TAIL_US;
++    if (gated) {
++        s64 m = (s64)(S - PH_LATE_US) - (s64)p->E;
++        if (p->valid) {
++            s64 k = ph_round_div(m, (s64)p->P);
++            s64 d = m - k * (s64)p->P;
++            err = d;
++            if (k >= 1) { s64 dp = d / (4 * k); if (dp > 300) dp = 300; if (dp < -300) dp = -300; s64 np = (s64)p->P + dp; if (np < 60000) np = 60000; if (np > 160000) np = 160000; p->P = (u32)np; }
++            p->E = (u64)((s64)p->E + k * (s64)p->P + d / 2);
++            p->err_sum += d; p->n_err++;
++        } else {
++            p->E = S - PH_LATE_US; p->valid = 1;
++        }
++        p->since = 0; p->force = 0; p->n_sync++;
++    } else {
++        p->since++; p->n_ungated++;
++        if (p->best_len && rsp_len * 5u < p->best_len * 4u) { p->force = 1; p->n_part++; }   /* < 80% of best: edge-cut window */
++        else {
++            s64 lm = (s64)(t_hdr - t_send) - (s64)cap_us - (s64)PH_TAIL_US;
++            if (lm >= 0 && lm <= 40000) p->L = (u32)((s64)p->L + (lm - (s64)p->L) / 4);
++        }
++    }
++    if (rsp_len > p->best_len) p->best_len = rsp_len; else p->best_len -= p->best_len / 256u;
++    return err;
++}
++static void ph_reset(struct phase_st *p) { p->valid = 0; p->since = 0; p->force = 0; p->best_len = 0; }
++static void ph_wait_before_send(struct phase_st *p)
++{
++    u64 now = now_us();
++    u64 at = ph_send_at(p, now);
++    if (at > now) { u64 w = at - now; if (w > 200000u) w = 200000u; sleep_us((u32)w); p->wait_sum += w; p->n_wait++; }   /* GUARD: never sleep >200 ms on a bad estimate; 2026-12-08 */
++}
++
++/* ---- 1. gate-scan: capture ----
++ * RADIO CALL USED: CMD_SCAN_CH (11), the same call diversity_probe() already sends every 6-18 frames, with a1 = 0x1e000 B
++ * = 15360 samples = 1 ms at 15.36 MS/s (the hook's own gate probe in run_iq_capture uses exactly this length through the same
++ * run_iq_capture_once). Hook side: tune_5g_sync(nf) -> rewrites the L1C scan-slot words with the SAME nf (a no-op value;
++ * it returns at once because L1C_RF_CUR_NF already == nf, no 35 ms settle), then a 1 ms 2-antenna DMA capture into the
++ * existing I/Q buffer, then rms of both antennas in the reply (32 B, no bulk payload). Nothing else is touched.
++ * Back-to-back probes, so the step is the USB round trip (probe 1 ms + command turnaround); each timestamp is recorded. */
++static u64 g_gs_t[GS_MAX]; static u32 g_gs_r[GS_MAX], g_gs_r2[GS_MAX], g_gs_r3[GS_MAX], g_gs_ns[GS_MAX], g_gs_st[GS_MAX], g_gs_rtt[GS_MAX];
++static char g_gs_txt[GS_MAX * 40u + 4096u];
++static struct gs_res g_gr;
++static void run_gate_scan(int fd, u32 nf, u32 ms)
++{
++    if (ms < 100u) ms = 100u;
++    if (ms > 5000u) ms = 5000u;
++    u32 n = 0; u64 t_start = now_us(); int fail = 0;
++    while (n < GS_MAX && (now_us() - t_start) < (u64)ms * 1000u) {
++        struct odji_rsp rsp; u32 res[8] = {0};
++        u64 t0 = now_us();
++        if (s2_cmd(fd, CMD_SCAN_CH, nf, 0x0001e000u, 0, 0, &rsp, res, sizeof(res), 2000) != 0) { fail = 1; break; }
++        u64 t1 = now_us();
++        g_gs_t[n] = (t0 + t1) / 2u; g_gs_rtt[n] = (u32)(t1 - t0);
++        g_gs_r2[n] = res[4]; g_gs_r3[n] = res[6]; g_gs_r[n] = res[4] > res[6] ? res[4] : res[6];
++        g_gs_ns[n] = res[2]; g_gs_st[n] = res[3];
++        n++;
++    }
++    struct gs_res *gr = &g_gr;
++    gs_analyze(g_gs_t, g_gs_r, n, gr);
++    char *p = g_gs_txt;
++    p = buf_str(p, "# fix13 gate-scan: CMD_SCAN_CH 1 ms probes (a1=0x1e000), nf=0x"); p = buf_hex16(p, nf);
++    p = buf_str(p, " requested_ms="); p = buf_u64(p, ms);
++    p = buf_str(p, " samples="); p = buf_u64(p, n);
++    p = buf_str(p, fail ? " ABORTED_ON_USB_ERROR\n" : "\n");
++    p = buf_str(p, "# cycle_found="); p = buf_u64(p, gr->ok);
++    p = buf_str(p, " thr="); p = buf_u64(p, gr->thr);
++    p = buf_str(p, " rms_min="); p = buf_u64(p, gr->rmin);
++    p = buf_str(p, " rms_max="); p = buf_u64(p, gr->rmax);
++    p = buf_str(p, " rises="); p = buf_u64(p, gr->nrise);
++    p = buf_str(p, " falls="); p = buf_u64(p, gr->nfall); p = buf_str(p, "\n");
++    p = buf_str(p, "# period_us="); p = buf_u64(p, gr->period_us);
++    p = buf_str(p, " period_min_us="); p = buf_u64(p, gr->per_min);
++    p = buf_str(p, " period_max_us="); p = buf_u64(p, gr->per_max);
++    p = buf_str(p, " active_us="); p = buf_u64(p, gr->active_us);
++    p = buf_str(p, " off_us="); p = buf_u64(p, gr->off_us);
++    p = buf_str(p, " last_rise_abs_us="); p = buf_u64(p, gr->last_rise_us);
++    p = buf_str(p, " last_rise_phase_us="); p = buf_u64(p, gr->period_us ? gr->last_rise_us % gr->period_us : 0);
++    p = buf_str(p, " probe_step_us_avg="); p = buf_u64(p, n > 1 ? (g_gs_t[n - 1u] - g_gs_t[0]) / (n - 1u) : 0); p = buf_str(p, "\n");
++    p = buf_str(p, "# rise_times_us_rel:"); for (u32 i = 0; i < gr->nrise && i < GS_EDGES; i++) { p = buf_str(p, " "); p = buf_u64(p, gr->rise[i] - g_gs_t[0]); } p = buf_str(p, "\n");
++    p = buf_str(p, "# fall_times_us_rel:"); for (u32 i = 0; i < gr->nfall && i < GS_EDGES; i++) { p = buf_str(p, " "); p = buf_u64(p, gr->fall[i] - g_gs_t[0]); } p = buf_str(p, "\n");
++    p = buf_str(p, "# t_us_rel rtt_us rms2_x100 rms3_x100 nsamp st active\n");
++    for (u32 i = 0; i < n; i++) {
++        p = buf_u64(p, g_gs_t[i] - g_gs_t[0]); p = buf_str(p, " "); p = buf_u64(p, g_gs_rtt[i]); p = buf_str(p, " ");
++        p = buf_u64(p, g_gs_r2[i]); p = buf_str(p, " "); p = buf_u64(p, g_gs_r3[i]); p = buf_str(p, " ");
++        p = buf_u64(p, g_gs_ns[i]); p = buf_str(p, " "); p = buf_u64(p, g_gs_st[i]); p = buf_str(p, g_gs_r[i] >= gr->thr && gr->ok ? " 1\n" : " 0\n");
++    }
++    write_file_atomic(ODJI_DIR "/gatecycle.tmp", ODJI_DIR "/gatecycle.txt", g_gs_txt, (size_t)(p - g_gs_txt));
++    if (gr->ok && gr->period_us >= 60000u && gr->period_us <= 160000u) {   /* feed set-phase */
++        g_ph.P = (u32)gr->period_us; g_ph.E = gr->last_rise_us; g_ph.valid = 1; g_ph.since = 0; g_ph.force = 0;
++    }
++}
++
++/* ---- 3. mem-survey: READ-ONLY, CMD_READ_MEM in 64 KB blocks over SHARERAM (hook allows 0x73000000..0x73400000, s2_addr_guard.h) ----
++ * per block: 3 reads (back-to-back, back-to-back, +100 ms) -> zero-word share, FNV hash, words changed between reads 1-2 and 2-3.
++ * Blocks that are all-zero and never change are candidates for a second capture buffer; changing blocks are in use. The capture
++ * buffer itself 0x731d8000..0x733b8000 is expected to differ. NOTHING is written to the radio. ~13 s without video. */
++static u8 g_ms_buf[3][65536];
++static char g_ms_txt[8192];
++static void run_mem_survey(int fd)
++{
++    char *p = g_ms_txt;
++    p = buf_str(p, "# fix13 mem-survey READ-ONLY CMD_READ_MEM 64 KB blocks. addr zero_words(of 16384) fnv1 changed_1to2 changed_2to3 -- capture buffer is 0x731d8000..0x733b8000\n");
++    for (u32 blk = 0; blk < 64u; blk++) {
++        u32 addr = 0x73000000u + blk * 0x10000u; u32 ok = 1;
++        for (int r = 0; r < 3 && ok; r++) {
++            struct odji_rsp rsp;
++            if (r == 2) sleep_ms(100);
++            if (s2_cmd(fd, CMD_READ_MEM, addr, 0x10000u, 0, 0, &rsp, g_ms_buf[r], 0x10000u, 2000) != 0 || rsp.len != 0x10000u || rsp.status != 0u) ok = 0;
++        }
++        p = buf_str(p, "0x"); p = buf_hex16(p, addr >> 16); p = buf_str(p, "0000 ");
++        if (!ok) { p = buf_str(p, "FAILED\n"); break; }
++        const u32 *a = (const u32 *)g_ms_buf[0], *b = (const u32 *)g_ms_buf[1], *c = (const u32 *)g_ms_buf[2];
++        u32 z = 0, c12 = 0, c23 = 0, h = 2166136261u;
++        for (u32 i = 0; i < 16384u; i++) { if (!a[i]) z++; if (a[i] != b[i]) c12++; if (b[i] != c[i]) c23++; h = (h ^ a[i]) * 16777619u; }
++        p = buf_u64(p, z); p = buf_str(p, " "); p = buf_hex16(p, h >> 16); p = buf_hex16(p, h); p = buf_str(p, " ");
++        p = buf_u64(p, c12); p = buf_str(p, " "); p = buf_u64(p, c23); p = buf_str(p, "\n");
++    }
++    write_file_atomic(ODJI_DIR "/memsurvey.tmp", ODJI_DIR "/memsurvey.txt", g_ms_txt, (size_t)(p - g_ms_txt));
++}
++
++
++/* ======================= fix14 additions: r32 / w32 debug peek-poke (default OFF; no command = fix13 behaviour) =======================
++ * analog.cmd:  r32 ADDR [COUNT]   read COUNT (1..64) words via CMD_R32, append "r32 0xADDR 0xVALUE" lines to peek.txt
++ *              w32 ADDR VAL       write ONE word via CMD_W32, only if ADDR is 4-aligned, inside 0x71200000..0x712FFFFF (L1C DTCM; ITCM
++ *                                 0x710xxxxx writes crash the radio) and s2_is_write_forbidden(ADDR) is false (TX chain / CP-TX release
++ *                                 registers; same predicate and constants as OpenDJI s2_addr_guard.h, MIT). Old value is read first, then write,
++ *                                 then read back; all three are logged. Every refusal is logged too (no silent drops).
++ * The parser only QUEUES; the queue is executed on the USB-owning thread in the gate-scan block, after quiesce_all()+drain_keep(),
++ * so request ordering/seq of the capture loop is untouched. Receive-only policy kept: TX registers can never be written. */
++#define PEEK_Q       16
++#define PEEK_MAXCNT  64u   /* GUARD: max words per r32 (the brief's limit; sizes the stack/log buffers; over-limit is refused and logged, not clamped), 2026-12-08 */
++#define PEEK_W_LO    0x71200000u
++#define PEEK_W_HI    0x712fffffu
++#define S2_TXDFE_LO  0x52080000u
++#define S2_TXDFE_HI  0x520a0000u
++#define S2_CPTX_LO   0x50013150u
++#define S2_CPTX_HI   0x50013160u
++static int s2_is_write_forbidden(u32 addr)
++{
++    if (addr >= S2_TXDFE_LO && addr < S2_TXDFE_HI) return 1;
++    if (addr >= S2_CPTX_LO  && addr < S2_CPTX_HI)  return 1;
++    return 0;
++}
++enum { PK_NONE = 0, PK_R32 = 1, PK_W32 = 2, PK_REFUSE = 3 };
++struct peek_cmd { u32 kind, addr, val, count; const char *why; char txt[72]; };
++static struct peek_cmd g_peek[PEEK_Q];
++static u32 g_peek_n, g_peek_dropped;
++
++/* strict hex: optional 0x, 1..8 digits, then space/tab/NUL. returns 0 ok */
++static int peek_hex(const char **sp, u32 *out)
++{
++    const char *s = *sp; u32 v = 0; int nd = 0;
++    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s += 2;
++    for (;; s++) {
++        char c = *s; u32 d;
++        if (c >= '0' && c <= '9') d = (u32)(c - '0');
++        else if (c >= 'a' && c <= 'f') d = (u32)(c - 'a' + 10);
++        else if (c >= 'A' && c <= 'F') d = (u32)(c - 'A' + 10);
++        else break;
++        if (++nd > 8) return -1;
++        v = (v << 4) | d;
++    }
++    if (!nd || (*s && *s != ' ' && *s != '\t')) return -1;
++    *out = v; *sp = s;
++    return 0;
++}
++static const char *peek_skip(const char *s) { while (*s == ' ' || *s == '\t') s++; return s; }
++
++/* reason a w32 to addr must be refused, or 0 if allowed (pure, host-tested) */
++static const char *peek_w32_why(u32 addr)
++{
++    if (addr & 3u) return "not 4-aligned";
++    if (addr < PEEK_W_LO || addr > PEEK_W_HI) return "outside 0x71200000..0x712FFFFF (L1C DTCM only)";
++    if (s2_is_write_forbidden(addr)) return "s2_is_write_forbidden (TX chain)";
++    return 0;
++}
++
++/* parse one analog.cmd line. 0 = not a peek command; 1 = peek command (kind PK_R32/PK_W32, or PK_REFUSE with c->why) */
++static int peek_parse(const char *line, struct peek_cmd *c)
++{
++    int w = starts_with(line, "w32 "), r = starts_with(line, "r32 ");
++    mset(c, 0, sizeof(*c));
++    if (!w && !r) return 0;
++    { u32 i = 0; while (line[i] && i < sizeof(c->txt) - 1u) { c->txt[i] = line[i]; i++; } c->txt[i] = 0; }
++    const char *p = peek_skip(line + 4);
++    if (peek_hex(&p, &c->addr)) { c->kind = PK_REFUSE; c->why = "bad ADDR"; return 1; }
++    p = peek_skip(p);
++    if (r) {
++        c->count = 1;
++        if (*p) {
++            s32 n = parse_dec(p);
++            if (n < 1 || n > (s32)PEEK_MAXCNT) { c->kind = PK_REFUSE; c->why = "COUNT not 1..64"; return 1; }
++            c->count = (u32)n;
++        }
++        if (c->addr & 3u) { c->kind = PK_REFUSE; c->why = "not 4-aligned"; return 1; }
++        if (c->addr > 0u - c->count * 4u) { c->kind = PK_REFUSE; c->why = "range wraps"; return 1; }
++        c->kind = PK_R32; return 1;
++    }
++    if (peek_hex(&p, &c->val)) { c->kind = PK_REFUSE; c->why = "bad or missing VAL"; return 1; }
++    c->why = peek_w32_why(c->addr);
++    c->kind = c->why ? PK_REFUSE : PK_W32;
++    return 1;
++}
++
++/* called from the analog.cmd parser; returns 1 if the line was a peek command */
++static int peek_queue(const char *line)
++{
++    struct peek_cmd c;
++    if (!peek_parse(line, &c)) return 0;
++    if (g_peek_n >= PEEK_Q) { g_peek_dropped++; return 1; }   /* counted and logged by run_peek_queue */
++    g_peek[g_peek_n++] = c;
++    return 1;
++}
++
++static char *peek_ts(char *p)
++{
++    struct timespec ts = {0, 0};
++    sc6(SYS_clock_gettime, 0 /* CLOCK_REALTIME */, (u64)&ts, 0, 0, 0, 0);
++    p = buf_u64(p, (u64)ts.tv_sec); *p++ = '.';
++    u32 ms = (u32)(ts.tv_nsec / 1000000); *p++ = (char)('0' + ms / 100); *p++ = (char)('0' + (ms / 10) % 10); *p++ = (char)('0' + ms % 10);
++    *p++ = ' '; *p = 0; return p;
++}
++static char *peek_h8(char *p, u32 v) { p = buf_str(p, "0x"); p = buf_hex16(p, v >> 16); return buf_hex16(p, v); }
++static void peek_append(const char *s, size_t n)
++{
++    s64 f = sys_open(ODJI_DIR "/peek.txt", O_WRONLY | O_CREAT | 02000 /* O_APPEND */, 0644);
++    if (f < 0) return;
++    sys_write((int)f, s, n); sys_close((int)f);
++}
++/* words read via the hook's CMD_R32; 0 ok */
++static int peek_rd(int fd, u32 addr, u32 count, u32 *out, u32 *status)
++{
++    struct odji_rsp rsp; *status = 0;
++    if (s2_cmd(fd, CMD_R32, addr, count, 0, 0, &rsp, out, count * 4u, 2000) != 0) { *status = 0xffffffffu; return -1; }
++    *status = rsp.status;
++    return (rsp.status == 0u && rsp.len == count * 4u) ? 0 : -1;
++}
++
++static char g_peek_txt[PEEK_MAXCNT * 48u + 512u];
++static void run_peek_queue(int fd)
++{
++    u32 n = g_peek_n; g_peek_n = 0;
++    if (g_peek_dropped) {
++        char *p = peek_ts(g_peek_txt); p = buf_str(p, "REFUSED peek queue full, dropped "); p = buf_u64(p, g_peek_dropped); p = buf_str(p, " command(s)\n");
++        g_peek_dropped = 0; peek_append(g_peek_txt, (size_t)(p - g_peek_txt));
++    }
++    for (u32 i = 0; i < n; i++) {
++        struct peek_cmd c = g_peek[i]; u32 st = 0, v[PEEK_MAXCNT];
++        char *p = g_peek_txt; *p = 0;
++        if (c.kind == PK_REFUSE) {
++            p = peek_ts(p); p = buf_str(p, "REFUSED '"); p = buf_str(p, c.txt); p = buf_str(p, "': "); p = buf_str(p, c.why); p = buf_str(p, "\n");
++        } else if (c.kind == PK_R32) {
++            if (peek_rd(fd, c.addr, c.count, v, &st) != 0) {
++                p = peek_ts(p); p = buf_str(p, "r32 FAILED addr="); p = peek_h8(p, c.addr); p = buf_str(p, " status="); p = peek_h8(p, st); p = buf_str(p, "\n");
++            } else {
++                for (u32 k = 0; k < c.count; k++) {
++                    p = peek_ts(p); p = buf_str(p, "r32 "); p = peek_h8(p, c.addr + k * 4u); p = buf_str(p, " "); p = peek_h8(p, v[k]); p = buf_str(p, "\n");
++                }
++            }
++        } else {   /* PK_W32 */
++            u32 old = 0, nw = 0, rb = 0, st1 = 0, st2 = 0;
++            struct odji_rsp rsp;
++            if (peek_rd(fd, c.addr, 1, &old, &st1) != 0) {
++                p = peek_ts(p); p = buf_str(p, "w32 ABORTED (old-value read failed) addr="); p = peek_h8(p, c.addr); p = buf_str(p, " status="); p = peek_h8(p, st1); p = buf_str(p, "\n");
++            } else {
++                int wr = s2_cmd(fd, CMD_W32, c.addr, c.val, 0, 0, &rsp, &rb, 4u, 3000);
++                if (wr != 0 || rsp.status != 0u) {
++                    p = peek_ts(p); p = buf_str(p, "w32 FAILED addr="); p = peek_h8(p, c.addr); p = buf_str(p, " status="); p = peek_h8(p, wr ? 0xffffffffu : rsp.status); p = buf_str(p, "\n");
++                } else {
++                    if (peek_rd(fd, c.addr, 1, &nw, &st2) != 0) nw = 0xdeadbeefu;
++                    p = peek_ts(p); p = buf_str(p, "w32 "); p = peek_h8(p, c.addr); p = buf_str(p, " old "); p = peek_h8(p, old);
++                    p = buf_str(p, " new "); p = peek_h8(p, c.val); p = buf_str(p, " readback "); p = peek_h8(p, rb);
++                    p = buf_str(p, " reread "); p = peek_h8(p, nw); p = buf_str(p, "\n");
++                }
++            }
++        }
++        peek_append(g_peek_txt, (size_t)(p - g_peek_txt));
++    }
++}
++
+ int c_main(int argc, char **argv)
+ {
+     sys_mkdir(ODJI_DIR, 0777);
+@@ -1619,8 +2026,8 @@
+     /* Holdover & diversity state */
+     u64 last_cmd_us   = 0ULL;
+     diversity_reset(&div);
+-    if (start_thread(worker_main0, g_wstack[0] + sizeof(g_wstack[0])) <= 0 ||
+-        start_thread(worker_main1, g_wstack[1] + sizeof(g_wstack[1])) <= 0) { err_str("worker clone failed\n"); return 1; }
++    worker_start(0); worker_start(1);
++    if ((g_w_started & 3u) != 3u) return 1;
+ 
+     {
+         static char tmpc[8192];
+@@ -1698,7 +2105,7 @@
+                                 s2_cmd(fd, CMD_TUNE_5G, nf, 0, 0, 0, &rsp, tres, sizeof(tres), 3000);
+                                 cur_mode = 1;
+                                 /* Reset demodulator, holdover, spectrum peak, and probe best antenna immediately */
+-                                g_dinit[0] = g_dinit[1] = 0;
++                                for (int di = 0; di < MAXW; di++) g_dinit[di] = 0;
+                                 ever_had_cvbs  = 0;
+                                 last_cvbs_us   = 0ULL;
+                                 mset(g_psd_peak, 0, sizeof(g_psd_peak));
+@@ -1707,7 +2114,7 @@
+                             }
+                         } else if (starts_with(line, "set-mode digital")) {
+                             cur_mode = 0;
+-                            g_dinit[0] = g_dinit[1] = 0;
++                            for (int di = 0; di < MAXW; di++) g_dinit[di] = 0;
+                             ever_had_cvbs  = 0;
+                             restore_digital_mode(fd);
+                             render_canvas(0u, cur_freq, BAND_NAMES[cur_band], cur_ch, -110,
+@@ -1717,7 +2124,7 @@
+                             u32 bb = cur_band, bc = cur_ch > 0 ? cur_ch - 1u : 0u;
+                             run_live_scan(fd, do_all, &bb, &bc, &cur_dbm);
+                             cur_band = bb; cur_ch = bc + 1u; cur_freq = BAND_FREQ[bb][bc];
+-                            g_dinit[0] = g_dinit[1] = 0;
++                            for (int di = 0; di < MAXW; di++) g_dinit[di] = 0;
+                             ever_had_cvbs  = 0;
+                             u32 nf = mhz_to_nf(cur_freq);
+                             if (nf) {
+@@ -1734,13 +2141,24 @@
+                             u32 w = (u32)parse_dec(line + 11);   /* fix10: radio window, 64 KB units, 30 = 16 ms (default) */
+                             if (w >= 4u && w <= 30u) g_win_units = w;
+                         } else if (starts_with(line, "set-workers ")) {
+-                            u32 w = (u32)parse_dec(line + 12);   /* fix11: 1 = fix10 flow, 2 = two demod/render threads (default) */
+-                            if (w == 1u || w == 2u) {
+-                                quiesce_all();
+-                                if (w == 1u && g_dp != &g_dm[0]) { copy_demod(&g_dm[0], g_dp); g_dinit[0] = 1; g_dp = &g_dm[0]; }
+-                                if (w == 2u && g_nw == 1u) g_seed1 = 1;
+-                                g_nw = w;
+-                            }
++                            u32 w = (u32)parse_dec(line + 12);   /* fix11/12: 1 = fix10 flow, 2 = two demod threads (default), 3 = three */
++                            set_workers(w);
++                        } else if (starts_with(line, "set-gate ")) {
++                            g_gate = (u32)parse_dec(line + 9) ? 1u : 0u;   /* fix12: 1 = WAIT_ACTIVE in radio requests (default), 0 = off */
++                        } else if (starts_with(line, "gate-scan ")) {
++                            g_gscan_ms = (u32)parse_dec(line + 10);   /* fix13: run a gate-scan of N ms at the next analog pass */
++                        } else if (starts_with(line, "set-phase-margin ")) {
++                            g_ph.margin = (u32)parse_dec(line + 17);  /* us after the planned edge at which the capture should start */
++                        } else if (starts_with(line, "set-phase-sync ")) {
++                            u32 v = (u32)parse_dec(line + 15); if (v >= 1u) g_ph.sync_n = v;   /* gated re-sync every v windows */
++                        } else if (starts_with(line, "set-phase-period ")) {
++                            u32 v = (u32)parse_dec(line + 17); if (v >= 60000u && v <= 160000u) g_ph.P = v;   /* us */
++                        } else if (starts_with(line, "set-phase ")) {
++                            g_ph.on = (u32)parse_dec(line + 10) ? 1u : 0u; if (!g_ph.on) ph_reset(&g_ph);   /* fix13: 1 = phase-timed requests (default 0) */
++                        } else if (peek_queue(line)) {
++                            /* fix14: r32/w32 queued; run between windows below */
++                        } else if (starts_with(line, "mem-survey")) {
++                            g_memsurvey = 1;   /* fix13: read-only SHARERAM survey at the next analog pass */
+                         } else if (starts_with(line, "set-presend ")) {
+                             g_presend = (u32)parse_dec(line + 12) ? 1u : 0u;
+                         } else if (starts_with(line, "set-sleep ")) {
+@@ -1791,13 +2209,14 @@
+             u32 sf_arg = in_holdover ? (IQ_FLAG_WAIT_ACTIVE | 0xffffu) : 0xffffu;
+             u8 *cbuf = g_bufs[g_wr];
+ 
++            if (g_ph.freq != cur_freq) { g_ph.freq = cur_freq; ph_reset(&g_ph); }   /* fix13: phase learned per channel */
+             u64 tc0 = now_us();
+             /* fix9: radio demod only once locked/holding (first lock always via the raw path) */
+             int use_radio = g_radio_demod && in_holdover;
+             struct rxreq want;
+-            if (use_radio) { want.cmd = CMD_FM_DEMOD; want.a0 = g_win_units << 16; want.a1 = amask; want.a2 = g_skip_pairs; want.a3 = sf_arg; }
++            if (use_radio) { want.cmd = CMD_FM_DEMOD; want.a0 = g_win_units << 16; want.a1 = amask; want.a2 = g_skip_pairs; want.a3 = (g_gate && g_ph.on) ? (ph_next_gated(&g_ph) ? sf_arg : 0xffffu) : (g_gate ? sf_arg : 0xffffu); }   /* fix12: set-gate 0 drops WAIT_ACTIVE (radio only) */
+             else           { want.cmd = CMD_IQ_CAPTURE; want.a0 = 0x00103100u; want.a1 = ANALOG_IQ_BYTES; want.a2 = amask; want.a3 = sf_arg; }
+-            int ok, pre_used = 0;
++            int ok, pre_used = 0, fresh_rx = 0;
+             u32 maxlen = ANALOG_IQ_BYTES;
+             /* fix10: is the reply of a pre-sent identical request waiting (or already read)? */
+             if ((g_rx_pend || g_rx_have) &&
+@@ -1811,9 +2230,11 @@
+                 rsp = g_rx_rsp; ok = g_rx_have_ok; g_rx_have = 0; pre_used = 1; g_pre_hit++;
+             } else if (g_rx_pend) {
+                 g_rx_pend = 0;
+-                ok = (s2_recv(fd, want.cmd, &rsp, cbuf, maxlen, 3000) == 0); pre_used = 1; g_pre_hit++;
++                ok = (s2_recv(fd, want.cmd, &rsp, cbuf, maxlen, 3000) == 0); pre_used = 1; g_pre_hit++; fresh_rx = 1;
+             } else {
++                if (use_radio && g_gate && g_ph.on && !(want.a3 & IQ_FLAG_WAIT_ACTIVE)) ph_wait_before_send(&g_ph);   /* fix13 */
+                 ok = (s2_cmd(fd, want.cmd, want.a0, want.a1, want.a2, want.a3, &rsp, cbuf, maxlen, 3000) == 0);
++                fresh_rx = 1;
+             }
+             if (use_radio && !ok) {
+                 g_radio_fb_why = "cmd-error-or-timeout";
+@@ -1821,15 +2242,21 @@
+                 err_str("fix9: CMD_FM_DEMOD failed, falling back to raw I/Q (set-demod radio to retry)\n");
+             }
+             u64 tc1 = now_us();
++            if (ok && fresh_rx && use_radio && g_gate && g_ph.on) {   /* fix13: learn phase from this reply BEFORE the next request is decided */
++                u32 cap_us = (u32)(((u64)g_win_units * 8192u * 1000u) / 15360u);
++                s64 pe = ph_after_reply(&g_ph, (want.a3 & IQ_FLAG_WAIT_ACTIVE) != 0u, rsp.len, g_t_hdr - g_t_rh, g_t_hdr, cap_us);
++                g_ph_last_err = pe;
++            }
+             /* fix10: put the NEXT request on the wire now (sync OUT of 24 bytes); the device starts the next
+              * window while this thread joins the worker / sleeps / polls. Reply is read next pass. */
+             if (ok && g_presend && cur_mode == 1) {
+                 u32 nrad = g_radio_demod && (ever_had_cvbs && (now_us() - last_cvbs_us) <= HOLDOVER_TOTAL_US);
+                 u32 nam = (cur_ant == 1u) ? 0x04u : (cur_ant == 2u) ? 0x08u : (div.active_ant ? 0x08u : 0x04u);
+-                u32 nsf = nrad ? (IQ_FLAG_WAIT_ACTIVE | 0xffffu) : sf_arg;
++                u32 nsf = nrad ? ((g_gate ? IQ_FLAG_WAIT_ACTIVE : 0u) | 0xffffu) : sf_arg;
++                if (nrad && g_gate && g_ph.on && !ph_next_gated(&g_ph)) { nsf = 0xffffu; ph_wait_before_send(&g_ph); }   /* fix13: ungated, timed from the phase estimate */
+                 if (nrad) { g_rx_q.cmd = CMD_FM_DEMOD; g_rx_q.a0 = g_win_units << 16; g_rx_q.a1 = nam; g_rx_q.a2 = g_skip_pairs; g_rx_q.a3 = nsf; }
+                 else      { g_rx_q.cmd = CMD_IQ_CAPTURE; g_rx_q.a0 = 0x00103100u; g_rx_q.a1 = ANALOG_IQ_BYTES; g_rx_q.a2 = nam; g_rx_q.a3 = nsf; }
+-                g_rx_buf = g_bufs[(g_wr + 1u) % 3u]; g_rx_freq = cur_freq; g_rx_ant = cur_ant;
++                g_rx_buf = g_bufs[(g_wr + 1u) % NBUF]; g_rx_freq = cur_freq; g_rx_ant = cur_ant;
+                 if (s2_send(fd, g_rx_q.cmd, g_rx_q.a0, g_rx_q.a1, g_rx_q.a2, g_rx_q.a3) == 0) g_rx_pend = 1;
+             }
+             u64 tc1b = now_us();
+@@ -1851,6 +2278,7 @@
+             acc[8] += pre_used;
+             acc[9] += tc1b - tc1;                                  /* pre-send cost */
+             if (last_t0) acc[10] += tc0 - last_t0;
++            acc[14] += g_t_rh;
+             last_t0 = tc0;
+             u64 tc3 = now_us();
+             if (res.valid) {
+@@ -1872,14 +2300,34 @@
+                                         (u32)((t_now - t_start) / 1000000ULL));
+                 }
+             }
++            if (g_peek_n || g_peek_dropped) { quiesce_all(); drain_keep(fd); run_peek_queue(fd); }   /* fix14: r32/w32, same quiesce as gate-scan */
++            if ((g_gscan_ms || g_memsurvey) && mhz_to_nf(cur_freq)) {   /* fix13: diagnostics; same quiesce as a diversity probe */
++                quiesce_all(); drain_keep(fd);
++                if (g_gscan_ms) { u32 ms = g_gscan_ms; g_gscan_ms = 0; run_gate_scan(fd, mhz_to_nf(cur_freq), ms); }
++                if (g_memsurvey) { g_memsurvey = 0; run_mem_survey(fd); }
++            }
+             acc[11] += tsl; acc[12] += tpr; acc[13] += now_us() - tc3;   /* sleep, probe, whole post-join block */
+             if (++n == 20) {
+-                char tb[640], *tp = tb;
+-                tp = buf_str(tp, "fix11 windows=20 us_avg:");
++                char tb[1024], *tp = tb;
++                tp = buf_str(tp, "fix12 windows=20 us_avg:");
+                 tp = buf_str(tp, " period="); tp = buf_u64(tp, acc[10] / 19);
+                 tp = buf_str(tp, " cap_step="); tp = buf_u64(tp, acc[3] / 20);
+                 tp = buf_str(tp, " req_send="); tp = buf_u64(tp, acc[0] / 20);
+                 tp = buf_str(tp, " hdr_wait="); tp = buf_u64(tp, acc[1] / 20);
++                tp = buf_str(tp, " t_req_hdr="); tp = buf_u64(tp, acc[14] / 20);
++                tp = buf_str(tp, " gate="); tp = buf_u64(tp, g_gate);
++                if (g_ph.on) {   /* fix13: only when set-phase is on, so the default line is unchanged */
++                    tp = buf_str(tp, " phase=1 ph_sync="); tp = buf_u64(tp, g_ph.n_sync);
++                    tp = buf_str(tp, " ph_ungated="); tp = buf_u64(tp, g_ph.n_ungated);
++                    tp = buf_str(tp, " ph_partial="); tp = buf_u64(tp, g_ph.n_part);
++                    tp = buf_str(tp, " ph_err_us_avg="); tp = buf_s64(tp, g_ph.n_err ? g_ph.err_sum / (s64)g_ph.n_err : 0);
++                    tp = buf_str(tp, " ph_err_last_us="); tp = buf_s64(tp, g_ph_last_err);
++                    tp = buf_str(tp, " ph_wait_us_avg="); tp = buf_u64(tp, g_ph.n_wait ? g_ph.wait_sum / g_ph.n_wait : 0);
++                    tp = buf_str(tp, " ph_L_us="); tp = buf_u64(tp, g_ph.L);
++                    tp = buf_str(tp, " ph_P_us="); tp = buf_u64(tp, g_ph.P);
++                    tp = buf_str(tp, " ph_margin_us="); tp = buf_u64(tp, g_ph.margin);
++                    g_ph.n_sync = g_ph.n_ungated = g_ph.n_part = g_ph.n_wait = g_ph.n_err = 0; g_ph.err_sum = 0; g_ph.wait_sum = 0;
++                }
+                 tp = buf_str(tp, " payload="); tp = buf_u64(tp, acc[2] / 20);
+                 tp = buf_str(tp, " presend="); tp = buf_u64(tp, acc[9] / 20);
+                 tp = buf_str(tp, " join_wait="); tp = buf_u64(tp, acc[4] / 20);
+@@ -1898,11 +2346,13 @@
+                 tp = buf_str(tp, " workers="); tp = buf_u64(tp, g_nw);
+                 tp = buf_str(tp, " job_t0="); tp = buf_u64(tp, g_job_n[0] ? g_job_sum[0] / g_job_n[0] : 0);
+                 tp = buf_str(tp, " job_t1="); tp = buf_u64(tp, g_job_n[1] ? g_job_sum[1] / g_job_n[1] : 0);
++                tp = buf_str(tp, " job_t2="); tp = buf_u64(tp, g_job_n[2] ? g_job_sum[2] / g_job_n[2] : 0);
+                 tp = buf_str(tp, " jobs_t0="); tp = buf_u64(tp, g_job_n[0]);
+                 tp = buf_str(tp, " jobs_t1="); tp = buf_u64(tp, g_job_n[1]);
++                tp = buf_str(tp, " jobs_t2="); tp = buf_u64(tp, g_job_n[2]);
+                 tp = buf_str(tp, " join_blocked="); tp = buf_u64(tp, g_join_blk);
+                 tp = buf_str(tp, " slot_busy="); tp = buf_u64(tp, g_slot_busy);
+-                g_job_sum[0] = g_job_sum[1] = 0; g_job_n[0] = g_job_n[1] = 0;
++                for (int ji = 0; ji < MAXW; ji++) { g_job_sum[ji] = 0; g_job_n[ji] = 0; }
+                 tp = buf_str(tp, "\n");
+                 write_file_atomic(ODJI_DIR "/timing.tmp", ODJI_DIR "/timing.txt", tb, (size_t)(tp - tb));
+                 n = 0; for (int q = 0; q < 16; q++) acc[q] = 0;
+@@ -1912,7 +2362,7 @@
+                 g_pj.ant = cur_ant; g_pj.freq = cur_freq; g_pj.band = cur_band; g_pj.ch = cur_ch;
+                 g_pj.in_holdover = in_holdover; g_pj.radio = use_radio;
+                 g_pend = 1;
+-                g_wr = (g_wr + 1u) % 3u;
++                g_wr = (g_wr + 1u) % NBUF;
+             } else {
+                 close_sparrow2_bulk10(fd);
+                 sleep_ms(250);

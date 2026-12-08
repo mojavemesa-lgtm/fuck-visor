@@ -4,7 +4,7 @@ A free, open-source route to receive ANALOG 5.8 GHz FPV video on the DJI Goggles
 chip), as an alternative to the paid, closed "Visor Analog" plugin. This repository was written by Claude (an AI) working
 for an anonymous owner. It is a research log plus tools so other people can continue; it is not a finished product.
 
-## Status (2026-12-07, newest on-air results about 23:00)
+## Status (2026-12-08, newest on-air results 2026-12-07 23:25 to 2026-12-08 01:00)
 CLEAN FULL COLOUR received (19:17): a home-made ESP32-S3 test transmitter sends standard-style NTSC colour bars at
 5584 MHz, and the goggles' internal radio, driven by OpenDJI with our decoder fix (`decoder/colour-fix.patch`), shows
 them stable, in colour, in the correct bar order. Decoder status: "NTSC CLR". Remaining blemish: a few junk lines at the
@@ -14,7 +14,9 @@ capture-gap handling). On air that gives near full-screen correct colour bars wi
 (last fix, "fix 4", only had a first short on-air look), and audio at the real-VTX level (-25 dBc) gives a diagonal colour moire, which measurements
 were first blamed on the goggles' own receive chain, but that verdict was withdrawn (the I/Q dumps behind it held no video); the cause is UNPROVEN. No real FPV camera/VTX has been tried yet; one unit, one firmware.
 
-**Newest on-air result (about 22:50-23:00): frame rate.** The standard build is now fix 9 (`decoder/colour-fix.patch` + `decoder/onradio-hook.patch`): the radio's own M7 core does the FM demodulation (opt-in `set-demod radio`). Measured on air with colour bars: 10.37 decoder sequences/s vs 6.00 with raw I/Q (fix 6: 4.30), 88 % of radio frames locked, colour locked; a 57 s run averaged 9.41 seq/s, and a fast goggles-side canvas sender (`tools/canvas_tx/`, LZ4) plus `tools/live_view.py` showed up to 11.9 fps in a PC window (a peak, not the average). The earlier 3-4 fps was mostly the viewer. Experimental fix 10 reached 10.1 seq/s (pre-send) and 20.1 seq/s with a half-size window, but half the video per second, so that doubling is not a real doubling. Fix 7 (async USB prefetch) does NOT work on this device. Fix 6 (skip 5.4 ms of every window) is a BANDAID for an unexplained start-up disturbance. Notes: `notes/decoder-fixes-5-to-10.md`, `notes/frame-rate.md`.
+**Newest (2026-12-07 23:25 to 2026-12-08 about 01:00): standard build = fix 11, and the radio's 507 ms listen cycle.** `decoder/colour-fix.patch` now holds fixes 1-11 (two demod/render worker threads on top of fix 9's on-radio demod, plus `decoder/onradio-hook.patch`). On air with bars: the rate stayed about 9.7-10 sequences/s (the limit is the radio's hand-over per window, not the decoder), but the share of radio frames that lock rose from 74 % to 87-89 % and the picture looked smoother watched live, so it became the standard. Fixes 12-14 (`decoder/experimental-fix14.patch`, optional commands only): `set-gate 0` gives more but partial windows (about 16-17 refreshes/s, less video per second, worse lock; proves the receiver is gated), `gate-scan` MEASURED the receiver's cycle live: **507 ms period, three parts of about 169 ms (dead / weak / strong)**, steady; the thirds are not antenna switching (both antennas move together) and may be receiver gain states (argued, not yet measured); `r32`/`w32` read/write radio data memory (a slot-flag flip changed nothing). Two start-up patches inspired by a public RE repo (credited below) did not remove the cycle on our unit. `set-phase`, `mem-survey` are host-tested only. Details, data and the plan: `notes/radio-gate.md`, `notes/decoder-fixes-11-to-14.md`. Still no real analog camera/VTX tried; one unit, one firmware.
+
+**Newest on-air result (about 22:50-23:00): frame rate.** The standard build was then fix 9 (`decoder/colour-fix.patch` + `decoder/onradio-hook.patch`): the radio's own M7 core does the FM demodulation (opt-in `set-demod radio`). Measured on air with colour bars: 10.37 decoder sequences/s vs 6.00 with raw I/Q (fix 6: 4.30), 88 % of radio frames locked, colour locked; a 57 s run averaged 9.41 seq/s, and a fast goggles-side canvas sender (`tools/canvas_tx/`, LZ4) plus `tools/live_view.py` showed up to 11.9 fps in a PC window (a peak, not the average). The earlier 3-4 fps was mostly the viewer. Experimental fix 10 reached 10.1 seq/s (pre-send) and 20.1 seq/s with a half-size window, but half the video per second, so that doubling is not a real doubling. Fix 7 (async USB prefetch) does NOT work on this device. Fix 6 (skip 5.4 ms of every window) is a BANDAID for an unexplained start-up disturbance. Notes: `notes/decoder-fixes-5-to-10.md`, `notes/frame-rate.md`.
 
 ![Full colour, standard signal, fixed decoder](captures/full_colour_fixed_decoder.png)
 
@@ -49,7 +51,9 @@ Earlier steps, same evening:
 8. About 20:48 goggles used as a spectrum analyser (`notes/goggles-as-analyser.md`): first reading: the moire beat is flat against audio level, so it comes from the goggles chain. CORRECTED about 21:00: those dumps held no video; a re-measurement with video (`notes/run11-moire-with-video.md`) shows the 6.5 MHz line scales with the audio setting but the 2.92 MHz beat in the demodulated video does not. Cause UNPROVEN. A harmonic-trick simulation (`sim/harm_sim.c`) finds nothing diagonal.
 9. About 20:50 decoder fix 4 (H-sync re-phase after capture gaps), sim 33 to 0 junk windows.
 10. About 21:00 on-air A/B of fix 3 vs fix 4 (5 still snapshots each, audio off and -25 dBc): colour held about equally (3-4 of 5 snaps); fix 4 looked no better, with more junk rows in these stills, so fix 3 was left running. This verdict is weak: it was judged by eye (by Claude, from a few stills, with the received level swinging -33 to -87 dBm), and a live moving picture can look quite different. The patch in `decoder/` is now fix 9 (includes fix 4).
-11. About 21:30-23:00 rolling-picture cause found (false V-sync inside a receiver disturbance, fix 5), fix 6 BANDAID, fix 7 failed, fix 8 worker thread, fix 9 on-radio demod (the standard), viewer speed-up, fix 10 experimental. See the Status paragraph and `notes/decoder-fixes-5-to-10.md`.
+11. About 21:30-23:00 rolling-picture cause found (false V-sync inside a receiver disturbance, fix 5), fix 6 BANDAID, fix 7 failed, fix 8 worker thread, fix 9 on-radio demod (the standard), viewer speed-up, fix 10 experimental. See `notes/decoder-fixes-5-to-10.md`.
+12. About 23:25-23:56 fix 11 (two workers) made the standard; fix 12 `set-gate` live test: partial windows, kept as an option.
+13. About 00:00-00:30 (2026-12-08) fix 13 `gate-scan`: measured 507 ms radio cycle (169 off/169 low/169 high); fix 14 `r32`/`w32`; radio-gate research and plan (`notes/radio-gate.md`).
 
 ![Earlier: full-screen colour by overdriving the burst, dev 5 MHz, burst 110 IRE](captures/colour_full_dev5_burst110.png)
 
@@ -75,7 +79,7 @@ Transmitter settings for the clean colour picture (ESP32-S3 shell, these are now
 ## Reproduce
 1. `notes/root-on-1600.md` - root/ADB. 2. `notes/reproduce.md` - the whole run, backups first. 3. `notes/transmitter.md` and
 `transmitter/README.md` - build and run the colour-bar source. 4. `tools/fsweep.py` - on/off spectrum comparison.
-`tools/canvas2ppm.py` - turn the daemon's `sdr-canvas.bin` into a PPM image. 5. `notes/decoder-fixes-2-to-4.md`, `notes/interlace-audio-and-moire.md`, `notes/goggles-as-analyser.md` (+ `tools/iq_esp_quirks.py`, `tools/ab_capture.py`, `tools/live_colour_test.py`, `tools/swap_daemon.sh`).
+`tools/canvas2ppm.py` - turn the daemon's `sdr-canvas.bin` into a PPM image. 5. `notes/decoder-fixes-11-to-14.md`, `notes/radio-gate.md`, `notes/decoder-fixes-2-to-4.md`, `notes/interlace-audio-and-moire.md`, `notes/goggles-as-analyser.md` (+ `tools/iq_esp_quirks.py`, `tools/ab_capture.py`, `tools/live_colour_test.py`, `tools/swap_daemon.sh`).
 Lessons: (1) a 16 MHz digital offset on the transmitter gave nothing, offset 0 worked at once; (2) `signal_db` in `analog.status`
 flips on its own, so judge by the spectrum image, not that number; (3) a picture without vertical sync rolls and is mis-detected as PAL.
 
@@ -91,7 +95,8 @@ You can brick or damage the goggles; everything here is at your own risk. A powe
 - Find the real cause of the colour moire at -25 dBc audio (still unproven; a real analog VTX would settle it); only then write a notch if it is the goggles chain.
 - Replay of real I/Q showed fix 4 logic faults (stale block, shifted bars, junk bands); the standard build still contains that logic: re-test it with `sim/replay.c` and on air.
 - Explain the 1.3-5.4 ms start-up disturbance of every capture window (fix 6 only hides it); carry line phase across windows.
-- Speed: second worker thread, faster demod maths, the 3.2 MB/s payload read, 12 % unlocked radio frames, signal level reading in radio mode.
+- Radio gate (the main speed limit): keep the receiver active continuously. Plan in `notes/radio-gate.md`: dump and read the radio code from your own goggles, test the gain-state hypothesis with raw I/Q in the dead third, then patch at bring-up and re-run `gate-scan 4000` (success = the 507 ms cycle disappears).
+- Speed: faster demod maths, the 3.2 MB/s payload read, 12 % unlocked radio frames, signal level reading in radio mode.
 - Transmitter: console hangs on a repeated `bars h2`; add an audio frequency knob; audio carries no sound. (Interlace and the 6.5 MHz subcarrier are done, see `transmitter/`.)
 - Killing the daemon loses the Sparrow2 AP hook: redo the bring-up before starting any daemon again. A restart path that keeps the hook would help.
 - Offer the decoder fix upstream to OpenDJI.
@@ -103,14 +108,14 @@ You can brick or damage the goggles; everything here is at your own risk. A powe
 - Receiver ideas beyond OpenDJI: see `notes/research/`.
 
 ## Layout
-`notes/` findings; `notes/research/` unverified leads; `tools/` host scripts (`live_view.py` live PC window, `canvas_tx/` goggles-side sender, `replay/` real-I/Q analysis, `run11_*.py` audio-level measurements, `swap_daemon.sh`); `transmitter/` ESP32-S3 firmware (GPL-3.0-or-later); `decoder/` patches for OpenDJI's decoder, daemon and hook (MIT, like OpenDJI): colour-fix.patch (fixes 1-9), onradio-hook.patch, experimental-fix10.patch; `sim/` offline simulator (plus the fix 5/6/8/9/10 decoder sources and `replay.c`, which feeds real I/Q dumps through the decoder): transmitter samples -> OpenDJI demod -> picture, now also an interlaced-frame sim from the real transmitter code, decoder test scripts and a harmonic-impairment sim (GPL-3.0-or-later; builds against OpenDJI's `sdr/fm_cvbs_demod.c`, patched or not);
+`notes/` findings; `notes/research/` unverified leads; `tools/` host scripts (`live_view.py` live PC window, `canvas_tx/` goggles-side sender, `replay/` real-I/Q analysis, `run11_*.py` audio-level measurements, `swap_daemon.sh`, `live_fix11..14*.py` live tests, `bars_300.py`); `transmitter/` ESP32-S3 firmware (GPL-3.0-or-later); `decoder/` patches for OpenDJI's decoder, daemon and hook (MIT, like OpenDJI): colour-fix.patch (fixes 1-9), onradio-hook.patch, experimental-fix10.patch; `sim/` offline simulator (plus the fix 5/6/8/9/10 decoder sources and `replay.c`, which feeds real I/Q dumps through the decoder): transmitter samples -> OpenDJI demod -> picture, now also an interlaced-frame sim from the real transmitter code, decoder test scripts and a harmonic-impairment sim (GPL-3.0-or-later; builds against OpenDJI's `sdr/fm_cvbs_demod.c`, patched or not);
 `captures/` pictures, bring-up log, and SHA-256 sums of the radio images (the images themselves are DJI's and are not included).
 
 ## Credits
 - OpenDJI by LAP87, MIT: https://github.com/LAP87/OpenDJI (receiver, analog decode PR #5, Sparrow2 digests PR #6). Only our patch against it is here; `tools/iq_esp_quirks.py` adapts the I/Q dump layout and ring unrolling of its `sdr/iq_inspect.py`.
 - tinkerglass (https://github.com/tinkerglass-org/tinkerglass, AGPL-3.0) and toolya (https://github.com/grom-labs/toolya) for root/ADB.
 - esp-sdr-zephyr by cyber-murmel, GPL-3.0: https://github.com/cyber-murmel/esp-sdr-zephyr (ESP32 SDR transmit used by the test transmitter).
-- Leads and speed research in `notes/research/` (OpenDJI forks scan, fast-decode ideas; the on-radio demod command idea is from the SlayMedia OpenDJI fork, MIT, rewritten here) (hacktv, kaboom748, sjunger/esp32-sdr-trx, and others) are credited in those notes.
+- Leads and speed research in `notes/research/` (OpenDJI forks scan, fast-decode ideas; the on-radio demod command idea is from the SlayMedia OpenDJI fork, MIT, rewritten here) (Cloud-121/DJI-Googles-3-RE-ANALOG, https://github.com/Cloud-121/DJI-Googles-3-RE-ANALOG, no licence file: idea only for the radio-gate lead, nothing copied; see `notes/radio-gate.md`) (hacktv, kaboom748, sjunger/esp32-sdr-trx, and others) are credited in those notes.
 
 ## Licence
 MIT for everything except `transmitter/` and `sim/` (GPL-3.0-or-later). Not affiliated with DJI or the Visor project; DJI is a trademark of its owner.

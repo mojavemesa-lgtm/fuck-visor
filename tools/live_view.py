@@ -150,7 +150,8 @@ def main():
     frames_src, bld, clock = Frames(), Build(), pygame.time.Clock()
     last_n, last_seq, last_move = 0, None, 0
     frames, fps_t, fps = 0, time.time(), 0.0
-    dec_seq0, dec_fps = None, 0.0  # decoder rate = seq advance per second (counts pictures the window skipped too)
+    dec_seq0, dec_t0, dec_fps = None, None, 0.0  # decoder rate = seq advance / time between the two frames that carried those seqs
+    last_seq_t = None  # PC time the newest seq arrived
     surf, scaled, scaled_key, hdr = None, None, None, None
     while True:
         build = bld.name
@@ -174,7 +175,7 @@ def main():
             surf = pygame.image.frombuffer(b[64:64 + w * h * 4], (w, h), 'BGRA').convert()
             scaled_key, hdr = None, f
             if f[3] != last_seq:
-                last_seq, last_move = f[3], now
+                last_seq, last_move, last_seq_t = f[3], now, now
                 frames += 1
         info = 'waiting for goggles (not connected, or decoder not started yet)'
         if hdr is not None and connected:
@@ -184,8 +185,13 @@ def main():
                 build, hdr[5], sig, hdr[7], hdr[8], dec_fps, fps, '   STALE (daemon not updating)' if stale else '')
         if now - fps_t >= 1.0:
             if last_seq is not None:
-                dec_fps = 0.0 if dec_seq0 is None else ((last_seq - dec_seq0) & 0xffffffff) / (now - fps_t)
-                dec_seq0 = last_seq
+                # divide by the time between the frames that carried the seqs, not by the 1 s tick: a 1 s stall in the
+                # PC stream used to show up as ~2x the real rate on the next tick (a window reading of "46 fps" at a real ~22)
+                if dec_seq0 is not None and last_seq_t is not None and last_seq_t > dec_t0:
+                    dec_fps = ((last_seq - dec_seq0) & 0xffffffff) / (last_seq_t - dec_t0)
+                elif now - last_move > 1.0:
+                    dec_fps = 0.0
+                dec_seq0, dec_t0 = last_seq, last_seq_t
             fps, frames, fps_t = frames / (now - fps_t), 0, now
             if os.environ.get('LIVE_VIEW_LOG'):  # test aid: print fps each second
                 print('fps %.1f' % fps, flush=True)

@@ -52,6 +52,15 @@ adb shell /data/local/tmp/s2_usb3_ctl ping            # expect PONG
 adb shell 'nohup /data/local/tmp/s2_sdr_daemon --daemon >/data/local/tmp/odji/sdr-daemon.log 2>&1 </dev/null &'
 adb shell 'echo "set-mode analog band D ch 7 freq 5584" >> /data/local/tmp/odji/analog.cmd'
 ```
+**Current standard build (private sync 3, 2026-12-08):** apply `decoder/colour-fix.patch` AND `decoder/onradio-hook.patch` to OpenDJI,
+build the daemon and the hook as in `decoder/README.md`, push the daemon as `/data/local/tmp/s2_sdr_daemon.fix11`, then run
+`OPENDJI=/path/to/OpenDJI tools/swap_daemon.sh` with no arguments. That swaps the daemon, runs the bring-up with the on-radio hook
+(`--onradio`), tunes D7 5584 and sends `set-demod radio`, `set-presend 1`, `set-sleep 0`, `set-window 30`, `set-workers 2`.
+Expect about 9.7-10 decoder sequences/s with 87-89 % of radio frames locked (`analog.status`, `demod_radio_locked/demod_radio_frames`);
+the daemon falls back to raw I/Q by itself (`demod=raw-FALLBACK`). The hook lives in RAM only: a power cycle undoes it. After every
+`pkill s2_sdr_daemon` the bring-up must run again. Optional: `gate-scan 4000` (experimental patch) writes the receiver's listen
+cycle to `/data/local/tmp/odji/gatecycle.txt` (measured 507 ms here, `notes/radio-gate.md`).
+
 Tuning by raw MHz works whatever the band letter (the `freq` field sets the frequency). Tunable: 5130-5249 and
 5470-5969 MHz only (NF = 2284 + (MHz-5470)); 5584 MHz is inside. Optional scan: `echo "search common" >> analog.cmd`.
 
