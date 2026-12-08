@@ -47,10 +47,11 @@ Our own checks of it:
   `peek_slot_live1.txt`).
 - The lead's own notes show no dead window for either of its test cases, so its test may not show that the patch removed
   a gate; and one of its flag bytes needs a write that a plain 32-bit write of 1 would miss. Treat it as unproven.
-The scripts for the two start-up patch tests are not published here (they change firmware code in RAM at bring-up and one
-of them kills the radio until the next normal bring-up).
+The two start-up patch tests are published as patches in `../decoder/gate-tests/` (labelled "tested, did not help"; the
+entry one kills the radio until the next normal bring-up). Runner: `../tools/live_gatepatch.py`. Gate-scan logs:
+`gatepatch/baseline1_gatecycle.txt`, `gatepatch/baseline2_gatecycle.txt`, `gatepatch/hold_gatecycle.txt` (patched).
 
-## Plan, safest first
+## Plan, safest first (written before the later tests below)
 1. Runtime changes of scan-slot words through the hook (fix 14 `r32`/`w32`, data memory only). Done once: no effect.
 2. Dump the plaintext radio firmware code from the goggles you own and read the gate logic (not published: it is DJI
    code). The write-up of what it turns out to do belongs here.
@@ -62,3 +63,51 @@ of them kills the radio until the next normal bring-up).
 - The upstream OpenDJI raw I/Q stream is not gapless (the radio ring fills at 122.88 MB/s while USB moves about 25.5 MB/s,
   so it skips silently) and does not touch the gate (`research/upstream-raw-stream.md`).
 - A second shared-RAM buffer for double buffering: no free space was found (`research/radio-side-speed.md`).
+
+## Later the same night (about 01:20 to 02:50), all on the one test unit
+
+### Gain bytes in radio memory are static and do nothing (measured)
+- The words at `0x712861bc..0x712861c4` (link-context gain bytes; offsets taken from the SlayMedia OpenDJI fork
+  `b85cd33`, marked unverified there) read `0x00080007 0x00060005 0x00080007` and never changed in 240 samples over about
+  18 s, transmitter off and on (`../tools/live_gain_probe.py`).
+- Stepping all values by -4 and then +6 with fix 14 `w32` (restored, read back) left the three signal levels
+  (about -87 / -56 / -35 dB) and the decode rates unchanged (`gain_step.txt`, `../tools/live_gain_step.py`). Not tested:
+  whether they take effect only at a retune.
+
+### All four receive chains go dead together (measured)
+- Daemon stopped, fresh bring-up, 40 alternating raw captures on antenna mask `0x03` and `0x0c` with the test transmitter
+  on: both pairs show the same three states at the same moments (strong about 1850 rms, weak 140-250, dead about 5).
+  So the dead third is not the radio listening on the other antennas, and it runs with our daemon stopped, so it belongs
+  to the stock radio firmware (`ant01_check.txt`, `../tools/live_ant01_check.py`).
+- After the daemon has run, the bare `s2_usb3_ctl` fails with bulk IN errors until a new bring-up.
+- That level of about 5 rms looks like a blanked receiver (own transmit slot or gain at zero) rather than a hop to an
+  empty channel. Reasoning only, not checked.
+
+### A retune does not end the dead third (measured)
+Same set-up, mask `0x0c` (`poke_test.txt`, `../tools/live_poke_test.py`):
+
+| after every capture | dead share | P(dead after dead) | dead run lengths |
+|---|---|---|---|
+| nothing (baseline) | 33% | 0.75 | 157-175 ms |
+| same-channel tune | 31% | 0.74 | 134-191 ms |
+| tune away and back (about 300 ms per pair) | 32% | - | - |
+
+The cycle runs free of what the host asks for.
+
+### Fixing the antenna speeds up the picture (measured once)
+With fix 14, `set-gate 0` and the antenna fixed to the one diversity had picked (`set-antenna N`, which stops the
+per-pass diversity probe) the daemon produced 20.2 canvas updates per second with colour bars on air, against 11.6 for
+the previous fix 11 standard. This is the new standard in `../tools/swap_daemon.sh`. The comparison changes three things
+at once (build, gate setting, antenna), and canvas updates are not the same as locked frames.
+
+### Known glitch: "slow state" (seen several times, cause open)
+- The picture drops to about 2 updates per second, `signal_db` sticks near -31 and `demod_radio_frames` in
+  `analog.status` stops counting.
+- Seen with the transmitter on, about 6 minutes after a fresh start, so it is not only an idle effect. A burst of 60
+  `r32` reads on a fresh daemon did not trigger it (`../tools/live_r32_flood_check.py`).
+- Running `../tools/swap_daemon.sh` again clears it. That is a restart (BANDAID), not a fix.
+
+### Public look-around (about 02:30)
+Nothing public was found that stops the dead third on this hardware. The Cloud-121 project's own newer notes step back
+from its gate fix (reported as not reproducible on their build). Another public fork's "gain lock" rewrites the same
+gain bytes that had no effect here. Search result only, not a proof that nothing exists.

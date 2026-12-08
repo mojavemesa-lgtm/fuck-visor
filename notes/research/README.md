@@ -16,3 +16,6 @@ Index (one line each; newest topic last):
 - `rx-gate-firmware.md`: where the gate could live in the radio firmware images (offline reading, nothing patched).
 - `upstream-raw-stream.md`: OpenDJI's raw I/Q stream mode: verdict do not adopt as a speed-up (not gapless, gate untouched).
 - `web-closed-radio-sdr-tricks.md`: tricks other projects use on closed radios; what maps to ours.
+- `rx-gain-control.md`: can the receiver gain be set by hand; what the SlayMedia fork's "gain lock" writes (no effect here, see `../radio-gate.md`).
+- `gap-tolerant-decode.md`: how other decoders coast through receive gaps (reading only, untried).
+- `dead-third-papers.md`, `dead-third-patents.md`: searched papers, talks and patents for the 507 ms cycle: not found.

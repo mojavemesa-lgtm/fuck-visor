@@ -1,7 +1,8 @@
 # Decoder fixes 11-14 (private sync 3, 2026-12-07 evening to 2026-12-08 01:00)
 
 Continues `decoder-fixes-5-to-10.md`. Patches: `../decoder/colour-fix.patch` = STANDARD, includes fix 11;
-`../decoder/experimental-fix14.patch` = fixes 12-14 on top. Per-fix detail notes: `fix11.md` ... `fix14.md`.
+Update (sync 4): the standard is now fix 14 with `set-gate 0` and a fixed antenna, and `../decoder/colour-fix.patch`
+holds fixes 1-14 (fix 11 patch: `../decoder/older/colour-fix-fix11.patch`). See `radio-gate.md`. Per-fix detail notes: `fix11.md` ... `fix14.md`.
 What is proven where is spelled out per line: "live" = run on the goggles with the ESP32 test transmitter sending bars,
 "host" = run as an x86 test build, "built" = only compiled.
 
