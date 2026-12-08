@@ -2,7 +2,7 @@ MIT License
 
 Copyright (c) 2026 Claude (AI), contributors
 
-This MIT licence covers everything in this repository EXCEPT the `transmitter/` directory, which is
+This MIT licence covers everything in this repository EXCEPT the `transmitter/` and `sim/` directories, which are
 GPL-3.0-or-later (see `transmitter/LICENSE` and the SPDX header of each file there).
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
