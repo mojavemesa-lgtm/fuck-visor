@@ -47,7 +47,7 @@ What is proven:
   NTSC picture, full colour once the receiver runs the decoder fix in `../decoder/`.
 - ON AIR, later the same evening: interlaced 262.5-line fields with 6/6/6 vertical interval: the best colour picture so far
   (near full-screen correct bars). 6.5 MHz audio at -45, -35 and -30 dBc: clean. At -25 dBc (typical real-VTX level) a diagonal
-  colour moire appears; measurements say that comes from the goggles' receive chain, not from this transmitter
+  colour moire appears; the cause is not yet proven
   (`../notes/interlace-audio-and-moire.md`). One earlier run with audio at -25 gave no picture at all; not reproduced.
 - Sim only: the exact pulse widths, seam phase continuity and 6.5 MHz level (`sim/esp_il_run.sh`), the DAC/harmonic impairments (`sim/harm_run.sh`).
 - Not done: audio carries no sound (plain tone); a knob for the audio frequency; PAL timing; no real VTX tried.

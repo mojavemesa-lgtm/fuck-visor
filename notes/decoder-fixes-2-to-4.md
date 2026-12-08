@@ -51,7 +51,7 @@ field before). On air: with interlace and audio off, "NTSC CLR" and near full-sc
 
 ## Not done / open
 - Windows that contain no V-sync at all (about 4 %) cannot be placed; their rows age to black.
-- A decoder notch/filter for the 6.5 MHz audio beat (the moire): legitimate on the goggles side, see the moire note; not written.
+- A decoder notch for the 6.5 MHz audio beat: not written; the moire cause is unproven (see the moire note).
 - PAL path untested for all fixes. Real VTX untested.
 - Daemon restarts lose the Sparrow2 hook: redo the bring-up after every daemon kill.
 

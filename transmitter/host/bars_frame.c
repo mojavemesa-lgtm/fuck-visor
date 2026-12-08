@@ -5,7 +5,7 @@
  * Writes int16 I,Q pairs at 80 MS/s (pre-harmonic, as the DAC gets them) and prints key=value lines.
  * usage: bars_frame OUT.bin [fields=2] [interlace=1] [audio=1] [harm=2] [dev_mhz=6]
  * Build: gcc -O2 -Wall -o bars_frame bars_frame.c ../app/src/bars_gen.c -lm
- * The decoder/measurement chain lives in ~/dji-g3-analog/sim (esp_il_sim.c, esp_il_check.py). */
+ * The decoder/measurement chain lives in sim/ (esp_il_sim.c, esp_il_check.py). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

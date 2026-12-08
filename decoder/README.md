@@ -7,14 +7,19 @@ and `sdr/s2_sdr_daemon.c`. Apply in an OpenDJI checkout prepared as in `../notes
 cd OpenDJI && patch -p1 < /path/to/free-visor/decoder/colour-fix.patch && cd sdr && ./build.sh
 ```
 
-The patch holds four fixes (details and proof level: `../notes/decoder-colour-fix.md` and `../notes/decoder-fixes-2-to-4.md`):
-1. colour killer compares the burst with measured noise, hysteresis, higher chroma gain cap, colour lock cleared when sync is lost (on air: full colour);
-2. interlace: field-2 H-sync relock, vertical-interval lines blanked, frame buffer no longer keeps stale rows (sim);
-3. line counter reset at every capture window via `fm_cvbs_discontinuity()` called by the daemon (sim; on air the picture is much better);
-4. unconditional H-sync re-phase after a capture gap and line count snapped after V-sync (sim: 33 to 0 junk windows in 360 fields; only a first look on air, not clean yet).
-Check of the patch: it applies with `patch -p1` to OpenDJI main + PR #4/#5/#6 + PR #11 guards, and building the daemon with OpenDJI's unchanged
-`build.sh` line gives sha256 `07e97d30d61aebf47d3bc3731ebb57b5af9d268f449529bf785bf71a29b88ea6`. No colour fix has been tried with a real analog VTX.
-`../tools/swap_daemon.sh` swaps a pushed daemon on the goggles and redoes the bring-up. Note: this patch contains all four decoder fixes. Fix 4 helped clearly in the simulator, but in one short on-air A/B it looked no better than fix 3 (judged by eye from a few stills, so not conclusive); see the main README.
+`colour-fix.patch` holds fixes 1-9 (details and proof level: `../notes/decoder-colour-fix.md`, `../notes/decoder-fixes-2-to-4.md`, `../notes/decoder-fixes-5-to-10.md`):
+1. colour killer compares the burst with measured noise, hysteresis, higher chroma gain cap (on air: full colour);
+2-4. interlace field-2 relock, vertical-interval blanking, line counter reset per capture window, H-sync re-phase after a gap;
+5. V-sync from a train of broad pulses (cures a rolling picture caused by false V-syncs);
+6. BANDAID: the first 5.4 ms of every window are skipped (unexplained start-up disturbance), `set-skip 0` disables;
+8. demod + render in a worker thread;
+9. opt-in on-radio FM demod (`set-demod radio`), which needs the hook from `onradio-hook.patch`: 10.37 seq/s vs 6.00 raw on air.
+(Fix 7, async USB prefetch, did not work and is not in the patch.)
+`experimental-fix10.patch` (apply AFTER colour-fix.patch) adds radio-mode pre-send / no sleep / shorter window: partly tested, EXPERIMENTAL.
+
+Checks (2026-12-07): `colour-fix.patch` applies with `patch -p1` to OpenDJI main + PR #4/#5/#6 + PR #11 guards (files sdr/fm_cvbs_demod.{c,h}, sdr/s2_sdr_daemon.c), then `experimental-fix10.patch` and `onradio-hook.patch` apply too. The patched demod compiles on the host with gcc. Building the daemon with OpenDJI's unchanged `build.sh` clang line gives sha256
+`c26517ce6cc0b3b589e0fdec0b8090d10b860ada0719ad95ba225758370aad6d` (fix 9, unstripped) and `c62e1360019cafeb76743da003d706fe9954e67fe5624872dc0e3b76830d375d` (fix 10); `../sim/build10.sh` builds both from `sim/` and gives `a0be6f67...` / `5988a34d...` because the symbol table holds other file names (stripped, both routes are byte-identical). The hook built from `onradio-hook.patch` with the `build.sh` ARM line is byte-identical to the blob used on air (sha256 `1474af3c78992ad6cc75171d50a88d7d4026d6ac7c5df51335b05ae1e7737cb9`). No fix has been tried with a real analog VTX.
+`../tools/swap_daemon.sh` swaps a pushed daemon on the goggles and redoes the bring-up (no arguments = standard: fix 9 + on-radio hook).
 
 The patched files remain under OpenDJI's MIT licence:
 

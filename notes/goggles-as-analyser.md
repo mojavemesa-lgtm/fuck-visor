@@ -36,9 +36,9 @@ Moves with transmitter settings (so it is the transmitter): the 6.5 MHz audio si
 and its demodulated line; of course the carrier level.
 Does not move with transmitter settings, but follows the goggles tuning or gain state (so it is the goggles): the line at twice
 the carrier's baseband offset, the series at multiples of 1.65 MHz, the mirror, the DC spike, the filter shape, and the 2.92 MHz
-demodulated beat (the moire source), which is flat at 50-70 kHz rms for audio off/-45/-25/-15 dBc.
+demodulated beat, which was flat at 50-70 kHz rms for audio off/-45/-25/-15 dBc IN THE ORIGINAL RUN. CORRECTION: those dumps held no video (carrier only); see run11-moire-with-video.md for the re-measurement.
 No transmitter LO leak or I/Q image seen (offsets of 1, 1.5, -1 MHz were used to move them into the window; limit about -35 dBc).
-Verdict: MIXED, with the moire on the goggles side (`interlace-audio-and-moire.md`).
+Verdict: the transmitter-vs-goggles split for spurs stands; the moire cause is UNPROVEN (`interlace-audio-and-moire.md`).
 
 ## Honest limits
 Single 16 ms snapshots; gain-state jumps of up to 50 dB between snapshots; one goggles unit. The raw capture reports are not included; rerun the method to regenerate.
