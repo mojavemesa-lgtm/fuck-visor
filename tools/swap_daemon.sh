@@ -34,12 +34,12 @@ sleep 3
 # present at its start, so set-amask sent ~12 s later (after the settings below) left AUTO4 free to switch masks in the first
 # seconds of capture (peek: 'auto4 switch 0x04->0x08' 4 s after a fix28 start, 09:0x). AMASK=0 still asks for AUTO4.
 AM=; if [ -n "$STD" ]; then case "$1" in fix2[5-9]*|fix3[0-9]*) AM=${AMASK:-0x04};; esac; fi
-if [ -n "$AM" ]; then adb shell "printf 'set-amask $AM\\nset-mode analog band D ch 7 freq 5584\\n' >> /data/local/tmp/odji/analog.cmd"; echo "antenna mask: $AM sent with set-mode (owner 12-08 07:34: standard = ANT2 fixed; AMASK=0 = AUTO4)"
+if [ -n "$AM" ]; then adb shell "printf 'set-amask $AM\\nset-mode analog band D ch 7 freq 5584\\n' >> /data/local/tmp/odji/analog.cmd"; echo "antenna mask: $AM sent with set-mode (standard = ANT2 fixed; AMASK=0 = AUTO4)"
 else adb shell 'echo "set-mode analog band D ch 7 freq 5584" >> /data/local/tmp/odji/analog.cmd'; fi
 sleep 3
 if [ -n "$STD" ]; then adb shell 'echo "set-demod radio" >> /data/local/tmp/odji/analog.cmd'; sleep 1
   for c in "set-presend 1" "set-sleep 0" "set-window 30" "set-workers 2" "set-gate 0"; do adb shell "echo '$c' >> /data/local/tmp/odji/analog.cmd"; sleep 1; done;
   # fix the antenna diversity picked (stops the per-pass diversity probe): 14 -> 20 seq/s live 2026-12-08
-  if [ "${1#fix25}" != "$1" ] || [ "${1#fix26}" != "$1" ] || [ "${1#fix27}" != "$1" ] || [ "${1#fix28}" != "$1" ] || [ "${1#fix29}" != "$1" ] || [ "${1#fix30}" != "$1" ]; then AM=${AMASK:-0x04}; adb shell "echo 'set-amask $AM' >> /data/local/tmp/odji/analog.cmd"; echo "antenna mask: $AM (owner 12-08 07:34: standard = ANT2 fixed; AMASK=0 = AUTO4)"; else
+  if [ "${1#fix25}" != "$1" ] || [ "${1#fix26}" != "$1" ] || [ "${1#fix27}" != "$1" ] || [ "${1#fix28}" != "$1" ] || [ "${1#fix29}" != "$1" ] || [ "${1#fix30}" != "$1" ]; then AM=${AMASK:-0x04}; adb shell "echo 'set-amask $AM' >> /data/local/tmp/odji/analog.cmd"; echo "antenna mask: $AM (standard = ANT2 fixed; AMASK=0 = AUTO4)"; else
   sleep 3; A=$(adb exec-out "head -c 29 /data/local/tmp/odji/sdr-canvas.bin" | od -An -tu1 -j28 -N1 | tr -d " "); [ "$A" = 0 ] && A=1; [ -n "$A" ] && adb shell "echo 'set-antenna $A' >> /data/local/tmp/odji/analog.cmd" && echo "antenna fixed: $A"; fi; fi  # byte 28 = ant_sel (0 = auto), not the diversity pick; auto costs ~25% fps (16-17 vs 22-24/s, 12-08 03:19); 1 = tonight's every pick
 adb shell 'pgrep -a s2_sdr_daemon; sha256sum /data/local/tmp/s2_sdr_daemon'
