@@ -27,6 +27,7 @@ static uint32_t pack_word(int16_t i, int16_t q)
 #define FIELD_BARS_LOOPS 129
 #define FIELD_VS_LOOPS 2
 static volatile bool field_run;
+static int fields_mode = 1; /* 0 = plain 2-line loop, 1 = V-sync fields, 2 = V-sync bank only (test) */
 static size_t field_n;
 static K_SEM_DEFINE(field_go, 0, 1);
 
@@ -131,7 +132,7 @@ static int do_start(const struct shell *sh, int mode)
 	}
 	bool fields = false;
 
-	if (mode == BARS_MODE_BARS && ESP_SDR_BANKS > 1) {
+	if (mode == BARS_MODE_BARS && ESP_SDR_BANKS > 1 && fields_mode) {
 		struct bars_cfg vc = cfg;
 		struct bars_info vi;
 		uint32_t *b1 = esp_sdr_tx_loop_buf(1, &words);
@@ -141,14 +142,14 @@ static int do_start(const struct shell *sh, int mode)
 			fields = true;
 		}
 	}
-	ret = esp_sdr_tx_loop_start(0, info.n);
+	ret = esp_sdr_tx_loop_start(fields && fields_mode == 2 ? 1 : 0, info.n);
 	if (ret) {
 		esp_sdr_tx_loop_end();
 		shell_error(sh, "loop_start %d", ret);
 		return ret;
 	}
 	running = true;
-	if (fields) {
+	if (fields && fields_mode == 1) {
 		field_n = info.n;
 		field_run = true;
 		k_sem_give(&field_go);
@@ -265,6 +266,13 @@ static int cmd_pol(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_fields(const struct shell *sh, size_t argc, char **argv)
+{
+	fields_mode = atoi(argv[1]);
+	restart_if_running(sh);
+	return 0;
+}
+
 static int cmd_offset(const struct shell *sh, size_t argc, char **argv)
 {
 	cfg.offset_mhz = strtod(argv[1], NULL);
@@ -335,6 +343,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(bars_cmds,
 	SHELL_CMD_ARG(dev, NULL, "<MHz> p-p deviation at the target", cmd_dev, 2, 0),
 	SHELL_CMD_ARG(gain, NULL, "<step> 0 = weakest", cmd_gain, 2, 0),
 	SHELL_CMD_ARG(polarity, NULL, "<+|-> + = sync tip lowest freq", cmd_pol, 2, 0),
+	SHELL_CMD_ARG(fields, NULL, "<0|1|2> 0 plain loop, 1 V-sync fields, 2 V-sync bank only", cmd_fields, 2, 0),
 	SHELL_CMD_ARG(offset, NULL, "<MHz> wanted baseband offset", cmd_offset, 2, 0),
 	SHELL_CMD_ARG(amp, NULL, "<1..500> DAC amplitude", cmd_amp, 2, 0),
 	SHELL_CMD_ARG(set, NULL, "<knob> <value> timing/level knobs", cmd_set, 3, 0),
