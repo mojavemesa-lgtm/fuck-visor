@@ -102,6 +102,6 @@ then power-cycle the goggles (the hooked AP stays hooked until reset). Remove pu
    vsync spacing. The transmitter source now has V-sync fields (bank switching), not yet verified on air.
 
 ## Known limits found 2026-12-08
-- Expect about a third of every 507 ms radio cycle to be empty on every antenna (the "dead third"); use ANT2 (set-antenna 1), the best single chain.
+- Expect about a third of every 507 ms radio cycle to be empty on antennas 2 and 3 (the "dead third"; 0 and 1 untested); use ANT2 (set-antenna 1), the best single chain.
 - Expect the capture to freeze after a few minutes (RX DMA write pointer 0x5002005c goes to 0). Redo the bring-up (step 4) and restart the daemon; nothing inside the daemon has cured it so far.
 - Details, what was tried and what is still untested: the "Findings 2026-12-08" section of the README.

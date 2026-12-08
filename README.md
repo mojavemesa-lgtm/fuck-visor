@@ -79,8 +79,8 @@ Transmitter settings for the clean colour picture (ESP32-S3 shell, these are now
 the receiver hears almost nothing: the RX power registers 0x52041018/1c drop about 10,000x while channel, antenna, gain-record
 and RXDFE config words stay the same. Truly dead time is about 105-145 ms per cycle; the rest of 0xec still gives pictures.
 - It is not the goggles transmitting: the public FCC SAR filing shows only two 0.5 ms TX bursts per 10.13 ms frame.
-- It is receiver-wide: ANT0, ANT1, ANT2, ANT3 alone and masks 0x03, 0x0c, 0x0f are all 82-86 % empty in 0xec.
-  ANT2 (mask 0x04) is the best single chain (about 7.6-7.9 picture windows/s); every other mask roughly halves windows/s.
+- ANT2 and ANT3 are both 82-86 % empty in 0xec. ANT0/ANT1 and combined masks are not tested yet (our first try never
+  reached the radio). ANT2 (mask 0x04) is our standard (about 7.6-7.9 picture windows/s).
   A fork's report that ANT3 avoids the gap did not reproduce here.
 - Tried, no help: holding the gain table on one step (the byte is a phase marker, pictures/s unchanged); skipping requests
   in the dead phase (-23 %, live time per cycle is fixed); retune pokes; a scan-slot flag flip; a NOP/early return in the
