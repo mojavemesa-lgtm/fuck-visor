@@ -33,8 +33,9 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
 
 - **Picture:** standard NTSC colour bars from a home-made 5.8 GHz test transmitter are received, locked and shown in
   correct colour (decoder reports "NTSC CLR").
-- **Speed:** about 18.6 locked video fields per second with the newest build (daemon fix32, the L1C2 mute-lock and the
-  faster "fa" demodulator core), 17.8 without the fa core. Before the mute-lock only about 6.4 per second were locked.
+- **Speed:** about 22 locked video fields per second with the newest build (daemon fix33 with "overlap": the radio
+  captures the next field while the current one is still being demodulated). 10-minute runs: 21.6 and 21.9 fields/s,
+  0 stalls, about 0.9 % of fields dropped as overruns (`notes/m7-overlap-1209.md`). Before: 18.5 with fix32 and the faster "fa" core, 17.8 without it. Before the mute-lock only about 6.4 per second were locked.
   99.25 % of capture windows locked in a soak run. Measured on one unit with colour bars; read it as a good hint, not a guarantee.
 - **Dead third removed:** the stock radio firmware runs a 507 ms cycle and used to hear almost nothing for about a
   third of it. Five writes at bring-up (the L1C2 mute-lock, idea from AnalG3N) hold the radio in its listening state,
@@ -67,16 +68,19 @@ Full findings, numbers and what was tried: [`notes/history.md`](notes/history.md
 
 | Part | Source | Notes |
 |---|---|---|
+| Receiver daemon **fix33** | `sim/s2_sdr_daemon_fix33.c`, `sim/build33.sh` | newest (2026-12-09): fix32 plus the overlap hint and overrun drop; overlap switched on at start by `tools/swap_daemon.sh` (`set-overlap 0` turns it off) |
 | Receiver daemon **fix32** | `sim/s2_sdr_daemon_fix32.c`, `sim/fm_cvbs_demod_fix32.[ch]`, `sim/build32.sh` | fix30 plus the click despiker (`set-despike on\|off\|status`, on by default) |
 | Radio add-on **m7pick + settle gap** | `sim/hook_m7pick/` + `sim/patches/03-m7pick-settle-gap-stall-fix.patch` | default (`HOOK_VARIANT=settlegap`); stall fix; fast read, fixed antenna 2 (`set-amask 0x04`), `set-m7 2` |
-| Radio add-on **m7pick-fa** | `sim/hook_m7pick_fa/` | newest (2026-12-09), opt-in with `HOOK_VARIANT=fa`: settle gap plus a faster demodulator core, same output, 18.6 instead of 17.8 fields/s |
+| Radio add-on **m7pick-ov** | `sim/hook_m7pick_ov/` | newest, with fix33 (`HOOK_VARIANT=ov`): the fa add-on plus capturing the next field during demodulation |
+| Radio add-on **m7pick-fa** | `sim/hook_m7pick_fa/` | `HOOK_VARIANT=fa`: settle gap plus a faster demodulator core, same output, 18.5 instead of 17.8 fields/s |
 | L1C2 mute-lock | `tools/swap_daemon.sh`, `sim/patches/04-ap-bringup-l1c2-mutelock.patch` | default; `ODJI_L1C2=read` only checks. Writes only if the five words match stock 01.00.1600 |
 | Stall logger | `tools/stall_logger.sh` | logs every stall and restart; restarts on a slow start (bandaid for the slow-lock start; not yet proven live) |
 
-Built binaries are not stored here; build them with the scripts (radio add-ons: `sim/build_hooks.sh all`, which matched our own builds byte for byte). Checked sha256 of the fix32 daemon built from this source:
+Built binaries are not stored here; build them with the scripts (radio add-ons: `sim/build_hooks.sh all`, which matched our own builds byte for byte). Checked sha256 of daemons built from this source:
 
 ```
-66134007c3b6cdb6b25a3174fe3354dc32d9b940679d0a64a2867944c3904950
+fix33  b8461fa9e4be205ae250e7691586ef753c01e508407f2298346fb748bf6c6322
+fix32  66134007c3b6cdb6b25a3174fe3354dc32d9b940679d0a64a2867944c3904950
 ```
 
 Going back a step: fix30 (`sim/build30.sh`), fix26 (`notes/standard-fix26.md`). fix28 with `sim/hook_m7fast/` is kept for
@@ -90,11 +94,11 @@ You need DJI Goggles 3 on firmware 01.00.1600, debug (ADB) access, OpenDJI, and 
 (our ESP32-S3 test transmitter, or a real camera and transmitter).
 
 1. Get debug (ADB) access with tinkerglass or toolya, following their own instructions.
-2. Take the backups and do the full run: `notes/reproduce.md`. The current build starts with the line below (with no
+2. Take the backups and do the full run: `notes/reproduce.md`. The newest build starts with the line below (`HOOK_VARIANT=fa ... --std fix32` is the previous one; with no
    arguments the script still starts the older fix14):
 
    ```
-   tools/swap_daemon.sh --std fix32
+   AMASK=0x04 HOOK_VARIANT=ov tools/swap_daemon.sh --std fix33
    ```
 
 3. Build the colour-bar test transmitter: `notes/transmitter.md` and `transmitter/README.md`.

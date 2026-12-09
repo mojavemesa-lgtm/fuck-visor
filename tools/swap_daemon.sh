@@ -21,7 +21,8 @@ if [ "$1" = "--onradio" ]; then BR=--onradio; shift; fi
 case "$1" in
   fix28*) export ODJI_HOOK=m7fast; BR=--onradio; echo "hook blob: m7fast (fix28 pair)";;
   fix29*) export ODJI_HOOK=pairpick; BR=--onradio; echo "hook blob: pairpick (fix29 pair)";;
-  fix30*|fix32*) export ODJI_HOOK=m7pick HOOK_VARIANT=${HOOK_VARIANT-settlegap}; BR=--onradio; echo "hook blob: m7pick${HOOK_VARIANT:+-$HOOK_VARIANT} (fix30 pair; default HOOK_VARIANT=settlegap since 12-09, HOOK_VARIANT= empty = plain m7pick)";;
+# 2026-12-09 fix33 = fix32 + overlap hint (off until "set-overlap 1"): pair it with HOOK_VARIANT=ov, e.g. AMASK=0x04 HOOK_VARIANT=ov tools/swap_daemon.sh --std fix33 (nothing else changes; no args still installs fix14)
+  fix30*|fix32*|fix33*) export ODJI_HOOK=m7pick HOOK_VARIANT=${HOOK_VARIANT-settlegap}; BR=--onradio; echo "hook blob: m7pick${HOOK_VARIANT:+-$HOOK_VARIANT} (fix30 pair; default HOOK_VARIANT=settlegap since 12-09, HOOK_VARIANT= empty = plain m7pick)";;
   fix25*|fix26*|fix27*) export ODJI_HOOK=ant4; BR=--onradio; echo "hook blob: ant4 (fix25 pair)";;
   *) if [ "$ODJI_HOOK" = ant4 ]; then echo "ODJI_HOOK=ant4 ignored: $1 needs the old onradio blob"; unset ODJI_HOOK; fi;;
 esac
@@ -43,6 +44,13 @@ mrc_magic_check(){
   sleep 2; adb shell "echo 'set-mrc status' >> /data/local/tmp/odji/analog.cmd"; sleep 3
   if adb shell "tail -40 /data/local/tmp/odji/peek.txt" | grep -qi "mrc 11 .*3143524d"; then echo "MRC magic 0x3143524d OK (blob loaded)"
   else echo "ABORT: set-mrc status did not return magic 0x3143524d: the MRC blob is NOT running. Undo: HOOK_VARIANT=settlegap tools/swap_daemon.sh --std fix30"; exit 1; fi
+}
+# 2026-12-09 fix round 2: overlap self-start. Only for --std fix33* WITH HOOK_VARIANT=ov (the one hook that can use it): send
+# 'set-overlap 1' after the standard settings, so a re-swap does not silently lose it. Every other mode/variant: nothing sent.
+ov_autostart(){
+  [ "$HOOK_VARIANT" = ov ] || return 0
+  case "$1" in fix33*) ;; *) return 0;; esac
+  adb shell "echo 'set-overlap 1' >> /data/local/tmp/odji/analog.cmd"; echo "overlap: set-overlap 1 sent (fix33 + HOOK_VARIANT=ov self-start)"
 }
 # 2026-12-08 fix28: push the local build if the goggles' copy differs (fix28 was never pushed by this script -> "cp: bad ..." fail)
 L=$(dirname "$0")/../bin/s2_sdr_daemon.$1
@@ -82,6 +90,7 @@ if [ -n "$FAST" ]; then
   adb shell "printf 'set-amask $AM\\nset-mode analog band D ch 7 freq 5584\\nset-demod radio\\nset-presend 1\\nset-sleep 0\\nset-window 30\\nset-workers 2\\nset-gate 0\\nset-amask $AM\\n' >> /data/local/tmp/odji/analog.cmd"
   mark "settings sent in one append: amask $AM, set-mode D7 5584, demod radio, presend 1, sleep 0, window 30, workers 2, gate 0 (settle ${SWAPFAST_SETTLE:-1} s)"
   adb shell 'pgrep -a s2_sdr_daemon; sha256sum /data/local/tmp/s2_sdr_daemon'
+  ov_autostart "$1"
   mrc_magic_check "$1"
   exit 0
 fi
@@ -100,7 +109,8 @@ sleep 3
 if [ -n "$STD" ]; then adb shell 'echo "set-demod radio" >> /data/local/tmp/odji/analog.cmd'; sleep 1
   for c in "set-presend 1" "set-sleep 0" "set-window 30" "set-workers 2" "set-gate 0"; do adb shell "echo '$c' >> /data/local/tmp/odji/analog.cmd"; sleep 1; done;
   # fix the antenna diversity picked (stops the per-pass diversity probe): 14 -> 20 seq/s live 2026-12-08
-  if [ "${1#fix25}" != "$1" ] || [ "${1#fix26}" != "$1" ] || [ "${1#fix27}" != "$1" ] || [ "${1#fix28}" != "$1" ] || [ "${1#fix29}" != "$1" ] || [ "${1#fix30}" != "$1" ] || [ "${1#fix32}" != "$1" ]; then AM=${AMASK:-0x04}; adb shell "echo 'set-amask $AM' >> /data/local/tmp/odji/analog.cmd"; echo "antenna mask: $AM (standard = ANT2 fixed; AMASK=0 = AUTO4)"; else
+  if [ "${1#fix25}" != "$1" ] || [ "${1#fix26}" != "$1" ] || [ "${1#fix27}" != "$1" ] || [ "${1#fix28}" != "$1" ] || [ "${1#fix29}" != "$1" ] || [ "${1#fix30}" != "$1" ] || [ "${1#fix32}" != "$1" ] || [ "${1#fix33}" != "$1" ]; then AM=${AMASK:-0x04}; adb shell "echo 'set-amask $AM' >> /data/local/tmp/odji/analog.cmd"; echo "antenna mask: $AM (standard = ANT2 fixed; AMASK=0 = AUTO4)"; else
   sleep 3; A=$(adb exec-out "head -c 29 /data/local/tmp/odji/sdr-canvas.bin" | od -An -tu1 -j28 -N1 | tr -d " "); [ "$A" = 0 ] && A=1; [ -n "$A" ] && adb shell "echo 'set-antenna $A' >> /data/local/tmp/odji/analog.cmd" && echo "antenna fixed: $A"; fi; fi  # byte 28 = ant_sel (0 = auto), not the diversity pick; auto costs ~25% fps (16-17 vs 22-24/s, 12-08 03:19); 1 = tonight's every pick
 adb shell 'pgrep -a s2_sdr_daemon; sha256sum /data/local/tmp/s2_sdr_daemon'
+ov_autostart "$1"
 mrc_magic_check "$1"
