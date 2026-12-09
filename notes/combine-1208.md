@@ -68,7 +68,7 @@ sim/combine/hs_score.c, state kept across windows; copy in sim/combine/table_ant
 Reading: hsync % = daemon hsync gain / lines in window; it saturates at 20 per 2 ms window (63.6 %) for every 0x0c
 method, so on this strong capture ALL 0x0c methods tie with ANT2 alone (14/15 picture windows). The 2-line SNR is capped
 at ~6 dB by the ESP generator's line jitter (not by RF noise), so it cannot rank them either. FM clicks (|dphi|>1.6 rad)
-do separate: ANT2 16/window, ANT3 184, EGC 65, MRC 124 -> adding the 11 dB weaker ANT3 chain ADDS clicks here
+do separate [CORRECTED 12-09: this metric counts sync-tip deviation peaks, not clicks; true clicks ANT2 3.4, all combiners 0.5-0.7; see research/combine/mrc-fix-1209.md]: ANT2 16/window, ANT3 184, EGC 65, MRC 124 -> adding the 11 dB weaker ANT3 chain ADDS clicks here
 (my MRC weights from envelope variance are crude). Selection (rms, M7 pre-score, oracle) always picks ANT2 = no loss.
 Phase alignment is easy: 0x0c chains |rho| 0.93-0.96, phase 5-12 deg, drift < 2 deg within a window (sim/combine/look.py).
 VERDICT: NOT PROVEN that any combining beats the best single antenna; this capture cannot show it (signal too strong,

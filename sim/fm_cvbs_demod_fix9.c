@@ -829,3 +829,5 @@ int fm_cvbs_process_bb8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t count)
         fields += process_baseband_sample(d, k * (float)bb[n]);
     return fields;
 }
+
+/* Credit: derived from OpenDJI sdr/fm_cvbs_demod.[ch] (https://github.com/LAP87/OpenDJI, SPDX-License-Identifier: MIT, (c) 2026 LAP87). See CREDITS.md. */

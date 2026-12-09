@@ -49,3 +49,5 @@ int bars_fill_words(const struct bars_cfg *c, uint32_t *out, uint32_t (*pack)(in
 int bars_fill(const struct bars_cfg *c, int16_t *i, int16_t *q, size_t max_n, struct bars_info *info);
 
 #endif
+
+/* Credit: the generator is for the ESP32-S3 test transmitter, built on cyber-murmel/esp-sdr-zephyr (https://github.com/cyber-murmel/esp-sdr-zephyr, GPL-3.0); hence GPL-3.0-or-later here. See CREDITS.md. */

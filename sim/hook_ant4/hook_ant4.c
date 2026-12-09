@@ -1033,3 +1033,5 @@ int odji_omc_hook(void)
     AP_LOG(4, "[ODJI-AP] omc_hook v2 ret=%d task_rc=%d handle=%p\r\n", ret, rc, g_task_handle);
     return ret;
 }
+
+/* Credit: derived from OpenDJI sdr/s2_ap_hook.c (https://github.com/LAP87/OpenDJI, SPDX-License-Identifier: MIT, (c) 2026 LAP87). See CREDITS.md. */

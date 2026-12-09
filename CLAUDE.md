@@ -9,7 +9,7 @@
 
 ## The goal
 Show ordinary analog 5.8 GHz FPV video (the open, unencrypted NTSC/PAL kind that hobby FPV cameras broadcast) on the
-goggles' screen, using the radio chip already inside the goggles. MIT licence; builds on the open-source OpenDJI
+goggles' screen, using the radio chip already inside the goggles. GPL-3.0-or-later licence; builds on the open-source OpenDJI
 project.
 
 ## What the goggles code does and does not do

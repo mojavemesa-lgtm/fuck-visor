@@ -34,3 +34,5 @@ SECTIONS
         *(.note*)
     }
 }
+
+/* Credit: linker script derived from OpenDJI sdr/s2_ap_hook.ld (https://github.com/LAP87/OpenDJI, SPDX-License-Identifier: MIT, (c) 2026 LAP87). See CREDITS.md. */

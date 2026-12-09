@@ -2293,6 +2293,12 @@ static const char *peek_skip(const char *s) { while (*s == ' ' || *s == '\t') s+
 static const char *peek_w32_why(u32 addr)
 {
     if (addr & 3u) return "not 4-aligned";
+#ifdef PEEK_W_EXTRA
+    /* fix30d (2026-12-08, research/dma-reset-plan-1208.md): ONE extra writable word outside DTCM, set only by sim/build30d.sh
+     * (-DPEEK_W_EXTRA=0x50020008u, the dump-engine head word for the stall DMA-reset test). Without the define this build is
+     * byte-identical fix30. Still passes s2_is_write_forbidden below (TX chain never writable). */
+    if (addr == (u32)(PEEK_W_EXTRA)) return s2_is_write_forbidden(addr) ? "s2_is_write_forbidden (TX chain)" : 0;
+#endif
     if (addr < PEEK_W_LO || addr > PEEK_W_HI) return "outside 0x71200000..0x712FFFFF (L1C DTCM only)";
     if (s2_is_write_forbidden(addr)) return "s2_is_write_forbidden (TX chain)";
     return 0;
@@ -2966,3 +2972,5 @@ __attribute__((naked)) void _start(void)
     );
 }
 #endif
+
+/* Credit: derived from OpenDJI sdr/s2_sdr_daemon.c (https://github.com/LAP87/OpenDJI, SPDX-License-Identifier: MIT, (c) 2026 LAP87). See CREDITS.md. */

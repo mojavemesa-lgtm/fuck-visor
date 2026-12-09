@@ -820,3 +820,5 @@ void fm_cvbs_blit_640x360(const fm_cvbs_demod_t *d, uint32_t *dst_argb, int dst_
         }
     }
 }
+
+/* Credit: derived from OpenDJI sdr/fm_cvbs_demod.[ch] (https://github.com/LAP87/OpenDJI, SPDX-License-Identifier: MIT, (c) 2026 LAP87). See CREDITS.md. */

@@ -4,6 +4,13 @@ A free, open-source route to receive ANALOG 5.8 GHz FPV video on the DJI Goggles
 chip), as an alternative to the paid, closed "Visor Analog" plugin. This repository was written by Claude (an AI) working
 for an anonymous owner. It is a research log plus tools so other people can continue; it is not a finished product.
 
+## Recorded standard (2026-12-09)
+Changes since the 2026-12-08 standard below (daemon **fix32** = fix30 plus the click despiker; add-on **m7pick** unchanged):
+- **fix32** (`sim/s2_sdr_daemon_fix32.c`, `sim/fm_cvbs_demod_fix32.[ch]`, `sim/build32.sh`): an FM click despiker taken from the MIT-licensed AnalG3N project (see `CREDITS.md`), on by default, `set-despike on|off|status`. No frame-rate cost on the goggles; on a strong signal the effect is not measurable; on recorded captures the host replay (`sim/despike/`) removed about 48 % of clicks. Daemon sha256 (built from this source, checked) `66134007c3b6cdb6b25a3174fe3354dc32d9b940679d0a64a2867944c3904950`; binaries are not stored here.
+- **L1C2 mute-lock** (default in `tools/swap_daemon.sh`; `ODJI_L1C2=read` = check only): five writes at bring-up hold the radio's idle-scan state, from the AnalG3N project. The bring-up first reads the five words back and writes only if all match firmware 01.00.1600 stock. Patch against OpenDJI's bring-up script: `sim/patches/04-ap-bringup-l1c2-mutelock.patch`. Effect on one unit: the dead third is gone, locked frames about 12/s to about 18/s, no stalls in a 15-minute soak, no change in heat. In about 1 of 5 write bring-ups the radio came up in the slow-lock state (about 7 locked/s); a repeat bring-up fixed it. One unit, short soak: not a general proof.
+- **Stall logger** (`tools/stall_logger.sh`): now also reads the capture head and DMA state at a stall, restarts itself outside the calling session, and retries a failed bring-up with a pause (guard).
+- Two-antenna combining (MRC) on the radio chip was tried and parked: it needs far more time than the receive window allows, estimated gain about 0.3 dB. Its code is not part of this repository.
+
 ## Recorded standard (2026-12-08 10:00)
 What runs now: daemon **fix30** (fix28 fast read plus the antenna-pair pick) with the radio add-on **m7pick**, fixed antenna 2
 (`set-amask 0x04`; `AMASK=0` = automatic), fast read on (`set-m7 2`), pair pick `pre`. The stall logger runs alongside.
@@ -169,10 +176,11 @@ You can brick or damage the goggles; everything here is at your own risk. A powe
 `captures/` pictures, bring-up log, and SHA-256 sums of the radio images (the images themselves are DJI's and are not included).
 
 ## Credits
+- Full list with licences: `CREDITS.md`.
 - OpenDJI by LAP87, MIT: https://github.com/LAP87/OpenDJI (receiver, analog decode PR #5, Sparrow2 digests PR #6). Only our patch against it is here; `tools/iq_esp_quirks.py` adapts the I/Q dump layout and ring unrolling of its `sdr/iq_inspect.py`. The fix26 daemon (`sim/`) and the ant4 add-on (`sim/hook_ant4/`) derive from its source; its licence text is in `sim/hook_ant4/LICENSE.OpenDJI`.
 - tinkerglass (https://github.com/tinkerglass-org/tinkerglass, AGPL-3.0) and toolya (https://github.com/grom-labs/toolya) for root/ADB.
 - esp-sdr-zephyr by cyber-murmel, GPL-3.0: https://github.com/cyber-murmel/esp-sdr-zephyr (ESP32 SDR transmit used by the test transmitter).
 - Leads and speed research in `notes/research/` (OpenDJI forks scan, fast-decode ideas; the on-radio demod command idea is from the SlayMedia OpenDJI fork, MIT, rewritten here) (Cloud-121/DJI-Googles-3-RE-ANALOG, https://github.com/Cloud-121/DJI-Googles-3-RE-ANALOG, no licence file: idea only for the radio-gate lead, nothing copied; see `notes/radio-gate.md`) (hacktv, kaboom748, sjunger/esp32-sdr-trx, and others) are credited in those notes.
 
 ## Licence
-MIT for everything except `transmitter/` and `sim/` (GPL-3.0-or-later). Not affiliated with DJI or the Visor project; DJI is a trademark of its owner.
+GPL-3.0-or-later for the whole repository (`LICENSE` is the official GPL-3.0 text). Borrowed code keeps its own notices (OpenDJI and AnalG3N are MIT, the OpenDJI licence text is in `sim/hook_ant4/LICENSE.OpenDJI`; MIT code may be used inside a GPL-3.0 project). Who we borrowed from and which licence each source has: `CREDITS.md`. Not affiliated with DJI or the Visor project; DJI is a trademark of its owner.

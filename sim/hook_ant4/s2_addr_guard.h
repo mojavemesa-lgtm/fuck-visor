@@ -113,3 +113,5 @@ static inline int s2_is_lk_read_allowed(uint32_t addr, uint32_t len)
 }
 
 #endif /* S2_ADDR_GUARD_H */
+
+/* Credit: from OpenDJI sdr/s2_addr_guard.h (https://github.com/LAP87/OpenDJI, SPDX-License-Identifier: MIT, (c) 2026 LAP87). See CREDITS.md. */

@@ -1,0 +1,17 @@
+712a713,728
+>         # 2026-12-09 L1C2 mute-lock (from yi5/AnalG3N sdr/s2_rf_switch.sh:380-391, MIT, (c) 2026 LAP87 / AnalG3N authors; fw1400 words). ODJI_L1C2=read | write (default off).
+>         _l1c2 = os.environ.get("ODJI_L1C2", "").strip().lower()
+>         if _l1c2 in ("read", "write"):
+>             _raw = lk_cmd("dw 0x7302a600 0x400", wait=1.0)
+>             open(os.environ.get("ODJI_L1C2_OUT", "/tmp/l1c2_dw.txt"), "w").write(_raw)
+>             _stock = {0x7302a710: "1a12ea4f", 0x7302a798: "ea4f1012", 0x7302a79c: "98261a10", 0x7302a860: "faf1fbb2", 0x7302a890: "d10fb00e"}
+>             _got = {a: lk_cmd(f"dw 0x{a:x} 4", wait=0.3).lower() for a in _stock}
+>             for a, w in _stock.items():
+>                 print(f"[L1C2] 0x{a:x} want {w} -> {'MATCH' if w in _got[a] else 'DIFF'} ({_got[a][-60:]!r})", flush=True)
+>             if _l1c2 == "write" and all(w in _got[a] for a, w in _stock.items()):
+>                 for a, v in ((0x7302a710, 0x0a02f04f), (0x7302a798, 0xf04f1012), (0x7302a79c, 0x98260a02), (0x7302a860, 0x0a02f04f), (0x7302a890, 0xd10fa00e)):
+>                     lk_cmd(f"mw 0x{a:x} 0x{v:08x}", wait=0.05)
+>                 print("[+] L1C2 mute-lock 5 writes applied", flush=True)
+>             elif _l1c2 == "write":
+>                 print("[!] L1C2 words differ: NO write", flush=True)
+> 

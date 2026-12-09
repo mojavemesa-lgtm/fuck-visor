@@ -1,0 +1,23 @@
+# Credits
+
+This project builds on other people's open-source work. Licences below were read from each project's own LICENSE file (triversity, AnalogAscention and esp-sdr-zephyr re-checked on their GitHub pages on 2026-12-09).
+
+| Project | Author as published | Licence | URL | What we used, where |
+|---|---|---|---|---|
+| OpenDJI | LAP87 ("Copyright (c) 2026 LAP87") | MIT | https://github.com/LAP87/OpenDJI | Base of our decoder: `sdr/fm_cvbs_demod.[ch]`, `sdr/s2_sdr_daemon.c`, `sdr/s2_ap_hook.c`, `s2_addr_guard.h`, `s2_ap_hook.ld`, `s2_ap_bringup.py`. Our variants: `sim/fm_cvbs_demod*`, `sim/s2_sdr_daemon_fix*.c`, `sim/hook_*/`, patches in `decoder/` and `sim/patches/`. The OpenDJI tree on the goggles side is theirs plus our patches. |
+| SlayMedia fork of OpenDJI (branch feat/sdr-safety-guards) | SlayMedia | MIT (fork of OpenDJI; upstream PR #11) | https://github.com/SlayMedia/OpenDJI | Idea and command numbers (CMD_FM_DEMOD) for the integer FM discriminator (`sim/hook_*/s2_fm_disc*.h`, rewritten by us); AGC gain commit b85cd33 referenced in `tools/live_gain_probe.py`. |
+| AnalG3N | yi5 on Codeberg; files carry "Copyright (c) 2026 LAP87" | MIT | https://codeberg.org/yi5/AnalG3N | Click despiker (`sim/fm_cvbs_demod_fix32.c`, from `sdr/fm_cvbs_demod.c` d624f1d); post-filter copy `sim/branch_analg3n/analg3n_pp.c`; line-period fit + pause line math copy `sim/branch_tbc/tbc_fit.h` (private, not in this repository); L1C2 mute-lock register words from `sdr/s2_rf_switch.sh:380-391` (`s2_ap_bringup.py`, `sim/patches/04-ap-bringup-l1c2-mutelock.patch`, `tools/swap_daemon.sh`). |
+| triversity (C5VRX) | Twotoz | GPL-3.0-only (LICENSE file and README of the repo) | https://github.com/Twotoz/triversity | MRC envelope-moment weights and phase tracker used in our private two-antenna combiner experiments. The derived files (`cmb.py`, `s2_mrc.h`, `mkmrc_patch_gen.py`) are NOT part of this repository. Mentioned in `notes/combine-1208.md` only. |
+| esp-sdr-zephyr | cyber-murmel | GPL-3.0 | https://github.com/cyber-murmel/esp-sdr-zephyr | Base of the ESP32-S3 test transmitter (`transmitter/`); `sim/bars_gen.h` and `sim/bars_gen_sim.c` are the shared generator. Its DAC-loop behaviour is cited in `notes/sim-findings.md`. |
+| AnalogAscention | abdukir | GPL-3.0-or-later (LICENSE file; README says "3.0 or later") | https://github.com/abdukir/AnalogAscention | Idea only (gap coast through a known hole, `notes/research/gap-tolerant-decode.md`); mentioned in a comment in `sim/s2_sdr_daemon_fix32.c`. No code copied. |
+| kepyur | gilankpam | GPL-2.0 (LICENSE, "version 2") | https://github.com/gilankpam/kepyur | Thread layout idea only (`sim/s2_sdr_daemon_fix30mrc.c`). No code copied. |
+| toolya | grom-labs | GPL-3.0 | https://github.com/grom-labs/toolya | Used as a tool to get adb access; no code copied (it is only named in notes). |
+| LZ4 block format | Yann Collet | BSD-2 (format spec) | https://github.com/lz4/lz4 | Format only; our own encoder in `tools/canvas_tx/odji_canvas_tx.c`. |
+
+## Licence of this repository
+
+The repository as a whole is released under **GPL-3.0-or-later** (see `LICENSE`, the official GPL-3.0 text). Code taken from other projects keeps its own notice: MIT files (OpenDJI, AnalG3N, SlayMedia ideas) keep their MIT credit/SPDX lines, and MIT code can be combined with GPL-3.0 code; the combined work is then distributed under the GPL-3.0. Parts derived from esp-sdr-zephyr (GPL-3.0) are GPL-3.0. The triversity-derived files (GPL-3.0-only upstream) are not published here, so no "only" restriction applies to this tree. Idea-only mentions (AnalogAscention, kepyur) carry no copying, but keep the credit.
+
+## Owner
+The project owner stays anonymous.
+

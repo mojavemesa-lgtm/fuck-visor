@@ -70,3 +70,5 @@ static inline void fmd_run(const volatile uint32_t *src, uint32_t ring_pairs,
     *pi = qi; *pq = qq;
 }
 #endif
+
+/* Credit: idea and CMD_FM_DEMOD command numbers from SlayMedia/OpenDJI feat/sdr-safety-guards (MIT; upstream (c) 2026 LAP87); code is ours. See CREDITS.md. */

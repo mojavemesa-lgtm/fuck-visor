@@ -1691,3 +1691,5 @@ __attribute__((naked)) void _start(void)
         "svc #0\n"
     );
 }
+
+/* Credit: derived from OpenDJI sdr/s2_sdr_daemon.c (https://github.com/LAP87/OpenDJI, SPDX-License-Identifier: MIT, (c) 2026 LAP87). See CREDITS.md. */
