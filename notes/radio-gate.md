@@ -1,5 +1,7 @@
 # The radio's on/off listen cycle ("gate"): findings and plan (2026-12-08)
 
+> **Update 2026-12-09:** the dead third is removed by the L1C2 mute-lock (five writes at bring-up, idea from AnalG3N), now the default in `tools/swap_daemon.sh`; see the README. The notes below are the earlier investigation.
+
 Status of this note: measurements are from one Goggles 3 (firmware 01.00.1600, standard daemon, 5584 MHz, ESP32 test
 transmitter). Everything marked "measured" was run live on the goggles; "argued" was worked out from existing logs only.
 

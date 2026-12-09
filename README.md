@@ -34,6 +34,9 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
   correct colour (decoder reports "NTSC CLR").
 - **Speed:** about 18 locked frames per second with the current build (daemon fix32 plus the L1C2 mute-lock), up from
   about 12. Measured on one unit with colour bars; read it as a good hint, not a guarantee.
+- **Dead third removed:** the stock radio firmware runs a 507 ms cycle and used to hear almost nothing for about a
+  third of it. Five writes at bring-up (the L1C2 mute-lock, idea from AnalG3N) hold the radio in its listening state,
+  and the dead third is gone. In a 15-minute soak there were no stalls and no extra heat.
 - **Decoder fixes:** OpenDJI's colour killer now compares the colour burst to measured noise instead of a fixed
   threshold, so real-world signals keep their colour. Plus interlace relock, vertical-interval blanking, capture-gap
   handling, FM demodulation on the radio chip itself, two worker threads, and a click despiker.
@@ -43,11 +46,11 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
 
 ## What does not work yet
 
-- **The radio's "dead third":** the stock radio firmware runs a 507 ms cycle and hears almost nothing for about a
-  third of it. Gain, antenna choice, retuning and several start-up patches did not remove it. The L1C2 mute-lock
-  helps a lot but is not fully understood.
-- **Stalls:** after about 2 to 4 minutes the radio's capture stops; only a full bring-up (about 45 s) cures it.
-  `tools/stall_logger.sh` restarts it automatically. That is a bandaid, not a fix.
+- **Slow-lock start:** in about 1 of 5 bring-ups with the mute-lock the radio comes up slow (about 7 locked frames
+  per second); bringing it up again fixes it. Cause unknown.
+- **Stalls:** before the mute-lock, the radio's capture stopped after about 2 to 4 minutes and only a full bring-up
+  (about 45 s) cured it. With the mute-lock a 15-minute soak had no stalls, but longer runs are not proven yet, so
+  `tools/stall_logger.sh` still restarts it automatically (a bandaid, not a fix).
 - **Picture blemishes:** a few junk lines at the top, and a colour moire when the test transmitter adds audio at the
   level a real camera transmitter uses. The cause of the moire is not proven.
 - **Not yet shown inside the goggles' own screen** in normal use; the picture is viewed on a PC for now.
@@ -109,8 +112,8 @@ You can brick or damage your goggles; everything here is at your own risk. A pow
 
 Most important first:
 
-1. Remove the radio's dead third (the main speed limit): find the 507 ms timer in the radio code; see `notes/radio-gate.md`.
-2. Fix the stall at its root, ideally a fast restart on the goggles themselves instead of a full bring-up.
+1. Prove the mute-lock over long runs and on other units, and find why 1 bring-up in 5 comes up slow.
+2. If stalls come back, fix them at the root, ideally a fast restart on the goggles themselves instead of a full bring-up.
 3. Try a real analog FPV camera and transmitter and measure sensitivity.
 4. Show the picture on the goggles' own screen (OpenDJI's `mod_sdr_view.so`) or stream it to tinkerglass.
 5. Clean up the picture: junk rows at the top, the start-up disturbance in each capture window (fix 6 only hides it),
