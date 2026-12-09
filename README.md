@@ -33,8 +33,12 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
 
 - **Picture:** standard NTSC colour bars from a home-made 5.8 GHz test transmitter are received, locked and shown in
   correct colour (decoder reports "NTSC CLR").
-- **Speed:** about 22 locked video fields per second with the newest build (daemon fix33 with "overlap": the radio
-  captures the next field while the current one is still being demodulated). 10-minute runs: 21.6 and 21.9 fields/s,
+- **Speed (newest, standard v2.1):** about 34.6 video fields per second (15-minute run, clean, average 34.2) with the
+  "continuous ring" add-on (the radio keeps its capture ring armed and the next field is read straight away) and daemon fix35,
+  see `STANDARDS.md`. One unit, colour bars; read it as a good hint, not a guarantee. The older v1 (overlap, daemon fix33b)
+  gave about 25.
+- **Speed (earlier build, fix33 with "overlap"):** about 22 locked video fields per second: the radio
+  captures the next field while the current one is still being demodulated. 10-minute runs: 21.6 and 21.9 fields/s,
   0 stalls, about 0.9 % of fields dropped as overruns (`notes/m7-overlap-1209.md`). Before: 18.5 with fix32 and the faster "fa" core, 17.8 without it. Before the mute-lock only about 6.4 per second were locked.
   99.25 % of capture windows locked in a soak run. Measured on one unit with colour bars; read it as a good hint, not a guarantee.
 - **Dead third removed:** the stock radio firmware runs a 507 ms cycle and used to hear almost nothing for about a
@@ -53,8 +57,15 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
 
 ## What does not work yet
 
-- **Slow-lock start:** in 1 of the 5 bring-ups tried with the mute-lock the radio comes up slow (about 7 locked frames
-  per second); bringing it up again fixes it. Cause unknown.
+- **Slow start (known issue, cause unknown):** about 1 in 3 start-ups (55 of 179 counted) come up slow: the radio locks on
+  only 10-30 % of frames (about 7 locked per second instead of about 33) and the picture is poor, until the next full
+  start-up. It is not our test transmitter (it also happens with the transmitter off during start-up) and not our add-on (the
+  add-on and its RAM were read back and are untouched; the raw radio samples are already bad right after bring-up). The
+  bring-up is the same every time; why the radio sometimes starts badly is not found. **Bandaid in v2.1:** after every
+  start-up the PC checks the share of locked frames; if slow it starts again (at most 3 redos) and writes one line per
+  start to a log with the chip temperature, so a pattern can show up later. Read the log with `tools/slowstart_pull.sh`.
+  Details: `notes/BANDAID-slowstart.md`, `notes/research/slowstart-pattern-oldresults-1209.md`,
+  `notes/research/slowstart-testA-readback-1209.md`, `notes/research/slowstart-tests-txoff-memwindow-1209.md`.
 - **Picture blemishes:** a few junk lines at the top, and a colour moire when the test transmitter's audio subcarrier
   is strong (about -25 dBc; -30 dBc and weaker is clean). It comes from the goggles' side; the exact cause is not proven.
 - **Two-antenna combining:** built but off by default; it only helps offline so far, the radio's processor is too slow
@@ -68,13 +79,16 @@ Full findings, numbers and what was tried: [`notes/history.md`](notes/history.md
 
 | Part | Source | Notes |
 |---|---|---|
-| Receiver daemon **fix33** | `sim/s2_sdr_daemon_fix33.c`, `sim/build33.sh` | newest (2026-12-09): fix32 plus the overlap hint and overrun drop; overlap switched on at start by `tools/swap_daemon.sh` (`set-overlap 0` turns it off) |
+| Receiver daemon **fix33** | `sim/s2_sdr_daemon_fix33.c`, `sim/build33.sh` | fix32 plus the overlap hint and overrun drop; overlap switched on at start by `tools/swap_daemon.sh` (`set-overlap 0` turns it off) |
 | Receiver daemon **fix32** | `sim/s2_sdr_daemon_fix32.c`, `sim/fm_cvbs_demod_fix32.[ch]`, `sim/build32.sh` | fix30 plus the click despiker (`set-despike on\|off\|status`, on by default) |
 | Radio add-on **m7pick + settle gap** | `sim/hook_m7pick/` + `sim/patches/03-m7pick-settle-gap-stall-fix.patch` | default (`HOOK_VARIANT=settlegap`); stall fix; fast read, fixed antenna 2 (`set-amask 0x04`), `set-m7 2` |
-| Radio add-on **m7pick-ov** | `sim/hook_m7pick_ov/` | newest, with fix33 (`HOOK_VARIANT=ov`): the fa add-on plus capturing the next field during demodulation |
+| Receiver daemon **fix35** + radio add-on **m7pick-cs** (standard v2, v2.1) | `sim/s2_sdr_daemon_fix35.c`, `sim/build35.sh`, `sim/hook_m7pick_cs/` (`sim/build_hooks.sh cs`) | newest: continuous-ring capture; fix34 (`sim/build34.sh`) is its first version. sha256 not listed: md5 of builds are in `tools/standards.tsv`. Pieces of `hook_m7pick_cs/` are adapted from SlayMedia's OpenDJI fork (MIT, notices kept) |
+| Receiver daemon **fix33b** + add-on **m7pick-ov** (standard v1) | `sim/s2_sdr_daemon_fix33b.c`, `sim/build33b.sh`, `sim/hook_m7pick_ov/` | previous standard, about 25 fields/s |
+| Start-up guard (v2.1) | `tools/slowstart_guard.sh`, `tools/slowstart.conf`, `tools/slowstart_pull.sh`, `tools/slowstart_summary.py` | bandaid for the slow start, see above |
+| Radio add-on **m7pick-ov** (older, with fix33) | `sim/hook_m7pick_ov/` | with fix33 (`HOOK_VARIANT=ov`): the fa add-on plus capturing the next field during demodulation |
 | Radio add-on **m7pick-fa** | `sim/hook_m7pick_fa/` | `HOOK_VARIANT=fa`: settle gap plus a faster demodulator core, same output, 18.5 instead of 17.8 fields/s |
 | L1C2 mute-lock | `tools/swap_daemon.sh`, `sim/patches/04-ap-bringup-l1c2-mutelock.patch` | default; `ODJI_L1C2=read` only checks. Writes only if the five words match stock 01.00.1600 |
-| Stall logger | `tools/stall_logger.sh` | logs every stall and restart; restarts on a slow start (bandaid for the slow-lock start; not yet proven live) |
+| Stall logger | `tools/stall_logger.sh` | logs every stall and restart |
 
 Built binaries are not stored here; build them with the scripts (radio add-ons: `sim/build_hooks.sh all`, which matched our own builds byte for byte). Checked sha256 of daemons built from this source:
 
@@ -94,12 +108,15 @@ You need DJI Goggles 3 on firmware 01.00.1600, debug (ADB) access, OpenDJI, and 
 (our ESP32-S3 test transmitter, or a real camera and transmitter).
 
 1. Get debug (ADB) access with tinkerglass or toolya, following their own instructions.
-2. Take the backups and do the full run: `notes/reproduce.md`. The newest build starts with the line below (`HOOK_VARIANT=fa ... --std fix32` is the previous one; with no
-   arguments the script still starts the older fix14):
+2. Take the backups and do the full run: `notes/reproduce.md`. The newest standard (v2.1) is built and pinned as described in `STANDARDS.md` (build the add-on and the daemon, then pin
+   them), and then started with:
 
    ```
-   AMASK=0x04 HOOK_VARIANT=ov tools/swap_daemon.sh --std fix33
+   ODJI=/path/to/OpenDJI tools/swap_daemon.sh        # no argument = newest standard (v2.1, with the slow-start guard)
+   ODJI=/path/to/OpenDJI tools/swap_daemon.sh v1     # the older overlap standard; also v2
+   ODJI=/path/to/OpenDJI tools/swap_daemon.sh status # which version is on the goggles
    ```
+   `SLOWSTART=off` starts once without the slow-start guard.
 
 3. Build the colour-bar test transmitter: `notes/transmitter.md` and `transmitter/README.md`.
 4. Watch the picture on a PC: `tools/live_view.py` (with `tools/canvas_tx/` on the goggles), or turn one frame into
@@ -130,7 +147,7 @@ You can brick or damage your goggles; everything here is at your own risk. A pow
 
 Most important first:
 
-1. Find why some bring-ups come up slow, and confirm the mute-lock and stall fix on other units.
+1. Find why about 1 in 3 bring-ups come up slow (the bandaid only redoes them), and confirm the mute-lock and stall fix on other units.
 2. Try a real analog FPV camera and transmitter and measure sensitivity.
 3. Show the picture on the goggles' own screen (OpenDJI's `mod_sdr_view.so`) or stream it to tinkerglass.
 4. Clean up the picture: junk rows at the top, the start-up disturbance in each capture window (fix 6 only hides it),
@@ -144,10 +161,11 @@ Most important first:
 
 ```
 decoder/     patches for OpenDJI's decoder, daemon and radio add-on (colour-fix.patch = fixes 1-14)
-sim/         offline simulator, daemon versions fix6-14, 26, 28, 30-32, radio add-ons (hook_*),
+sim/         offline simulator, daemon versions fix6-14, 26, 28, 30-35, radio add-ons (hook_*),
              host tests, replay of real radio captures, patches/
 tools/       PC-side scripts: live viewer, picture sender, stall logger, swap_daemon.sh, live tests
 transmitter/ ESP32-S3 colour-bar test transmitter firmware
+STANDARDS.md the numbered setups v1, v2, v2.1 (what is on the goggles, how to load each)
 notes/       findings per topic; notes/history.md = the dated lab diary
 notes/research/  unverified leads from other projects, papers and patents
 captures/    pictures, bring-up log, SHA-256 sums of the radio images (DJI's images are not included)
