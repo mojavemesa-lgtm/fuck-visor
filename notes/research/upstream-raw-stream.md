@@ -9,7 +9,7 @@ Radio-side-speed's conclusion (raw I/Q gives no gain) is CONFIRMED by upstream's
 
 ## Q1. How it works
 Radio side (U:sdr/s2_ap_hook.c, function run_iq_stream_raw, lines 520-615; command dispatch 968-971; CMD id U:93):
-- No CPU read of SHARERAM at all: it hands slices of the DMA ring straight to the USB driver (zero copy): usb_send_all(dev, ring_base+rd_off, chunk) at U:606. So "reads SHARERAM fast enough" = it does not read it; the DWC3 DMA does. Ceiling = USB, 25.52 MB/s [D] (8 MiB in 313.5 ms, U:CHANGELOG.md:18; findings/sdr/rxdfe-and-iq-streaming.md:12).
+- No CPU read of SHARERAM at all: it hands slices of the DMA ring straight to the USB driver (zero copy): usb_send_all(dev, ring_base+rd_off, chunk) at U:606. So "reads SHARERAM fast enough" = it does not read it; the DWC3 DMA does. Ceiling = USB, 25.52 MB/s [D] (8 MiB in 313.5 ms, U:CHANGELOG.md (private working log):18; findings/sdr/rxdfe-and-iq-streaming.md:12).
 - Ring: base 0x731d8000 (IQ_DUMP_DST), len 0x180000 = 1.5 MiB (U:537-538), the RXDFE dump engine runs in circular mode with sf_count 0xffff (U:548-549, 556-564). Write pointer = REG32(base+0x5c) (U:571, 581).
 - Consumer loop U:~575-612: read pointer rd_off 64-byte aligned; avail = distance to write pointer (U:586-587); needs >= 64 KiB (U:594-598), else VTASK_DELAY(1) and gives up after 2000 stalls; contiguous slice capped at ring end (U:601-604); DEV_WRITE of <=64 KiB per call (usb_send_all U:620-637, chunk cap U:626).
 - GAP DETECTION: none. If the producer is more than 75% ahead the code silently jumps rd_off to write_ptr - 25% ring (U:588-591) and carries on. No sequence counter, no flag, no marker in the stream; the 16 B reply header (magic, cmd, t0 tick, total length; U:566) is sent once at the start.
@@ -36,7 +36,7 @@ Expected gain vs now: now ~160k demodded samples per ~100 ms radio cycle (radio-
 Risks: re-arm per request leaves a 5.4 ms start transient (our g_skip) each time; hook hang requiring re-bringup (upstream notes the hook endpoint can go unresponsive after repeated AP8 runs, sdr/README.md:~115); bw!=4/5 resets L1C; any async URB use (-71 hang history) - do not use; the radio is then busy with a 64 KiB USB send loop and cannot do the M7 demod.
 
 ## What WOULD help (not this stream)
-The binding limit is the gate (~169 ms dead of 507 ms) and the 64 KiB-sync USB/uncached-read ceiling, as radio-side-speed.md says. Upstream's stream does not address either. The only public lead is a research note not published here.md (Cloud-121 L1C gate-stop patch).
+The binding limit is the gate (~169 ms dead of 507 ms) and the 64 KiB-sync USB/uncached-read ceiling, as radio-side-speed.md says. Upstream's stream does not address either. The only public lead is an unpublished third-party patch (not in these notes).
 Borrow list: nothing new in the hook; U:sdr/s2_usb3_ctl.c:603-660 async URB test code only as a reference of what stalled (18 MB/s).
 
 Reused/Adapted/New: Reused our reports (radio-rx-gating, radio-turnaround, radio-side-speed numbers); Adapted upstream hook as a diff against H; New: ring-vs-USB rate arithmetic (122.88 vs 25.5 MB/s) showing the stream cannot be gapless, port plan.

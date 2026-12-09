@@ -1,7 +1,7 @@
 # Why the radio is slow to hand over a 16 ms window, and how to shorten it (offline research, 2026-12-08)
 Labels: [M] measured (live numbers in notes), [C] read in code, [G] guess. No device touched.
 Hook source read: branch onradio-demod, commit f49cbcf, repo your OpenDJI checkout, file sdr/s2_ap_hook.c
-(copy I dumped: (scratch file, not published); "H:" below = that file). Demod maths: sdr/s2_fm_disc.h
+(copy kept privately, not published; "H:" below = that file). Demod maths: sdr/s2_fm_disc.h
 (scratch copy (scratch file, not published) "D:"). Daemon "F11:" = sim/s2_sdr_daemon_fix11.c.
 Upstream (no CMD_FM_DEMOD): a clone of LAP87/OpenDJI/sdr/s2_ap_hook.c.
 
@@ -19,7 +19,7 @@ Order in run_fm_demod_cmd (H:646-735):
    while locked/holding (F11:1791 and presend F11:1829), i.e. always in radio mode [C].
 3. run_iq_capture_once (H:528-602): MMIO arm of the DMA (dump_cfg 0x00103100 at base+0x24, len at +0x28, dump_dst 0x731d8000 at +0x2c,
    RXDFE_DUMP_CTL enable), then poll the DMA write pointer (base+0x5c) with VTASK_DELAY(1) per loop (H:~564-590) until it passes
-   dst+len; freeze; re-read pointer [C]. 16 ms of data at 15.36 MS/s x 245,760 samples (rxdfe-and-iq-streaming.md:91) [C]. Poll
+   dst+len; freeze; re-read pointer [C]. 16 ms of data at 15.36 MS/s x 245,760 samples (rxdfe-and-iq-streaming.md (private working log):91) [C]. Poll
    granularity <= 1 tick (assuming 1 tick = 1 ms, as the hook assumes with VTASK_DELAY(35) = "35 ms") [G on tick length].
 4. rms/DC scan: 2 x 1024 strided uncached pairs (H:~660-690): ~0.5 ms [G].
 5. Header is sent (H:706) BEFORE the demod loop. So hdr_wait = everything above; the demod is NOT in hdr_wait, it is in payload (see 2).
@@ -36,7 +36,7 @@ on the same bus, or USB IRQ latency on busy cores [G].
 
 What X could be (not decidable offline, each [G]):
 a) gate loop (H:618-624). Only costly if the receiver is really gated (stock O4 idle scan: ~51 ms on / ~60 ms off, 110 ms cycle,
-   rxdfe-and-iq-streaming.md:92; goggles-as-analyser.md:48 expects NO gating with the stock agent off). Up to 9 x ~10 ms = 90 ms if muted.
+   rxdfe-and-iq-streaming.md (private working log):92; goggles-as-analyser.md:48 expects NO gating with the stock agent off). Up to 9 x ~10 ms = 90 ms if muted.
    Hint against it being the whole story: the RAW unlocked path (no bit31, F11:1791) took 138 ms for 1.97 MB (frame-rate.md:24) vs
    16 + 73 (at 27 MB/s) = 89 ms: ~49 ms extra with no gate. Note 138 ms also includes any host-loop inefficiency, so not clean.
 b) L1C dump engine starts on a subframe/frame boundary of the stock radio frame (sf_count machinery, H:556-563): 0-10 ms [G].
@@ -52,7 +52,7 @@ Evidence it is the M7 demod, not USB:
 - The M7 loop fmd_run (D:52-72) per sample: 1 uncached 32-bit read from SHARERAM + ~6 mults + fmd_atan2_q6 (a 32-bit sdiv, clz, 3 polynomial
   steps, clip) [C]. SHARERAM region R12 is Normal NON-cacheable: RASR 0x1308002b = TEX=001,C=0,B=0, XN (H:141-143; rxdfe doc :27) [C].
 - The same Cortex-M7 limit was measured on CMD_IQ_STREAM_I8: 8.23 MB/s at decim=1 (4.12 MS/s), 6.01 MB/s at decim=2, "capped by uncached
-  Cortex-M7 AXI reads" (rxdfe-and-iq-streaming.md:82) [M, upstream]. Our 3.9 MS/s with atan2 on top is the same ceiling.
+  Cortex-M7 AXI reads" (rxdfe-and-iq-streaming.md (private working log):82) [M, upstream]. Our 3.9 MS/s with atan2 on top is the same ceiling.
 - The USB link itself: CMD_BENCH_TX 27.47 MB/s, CMD_IQ_STREAM_RAW 25.5 MB/s (rxdfe doc :5, :95) [M, upstream]. 163 KB at 27 MB/s = 6 ms.
 - The hook sends in chunks of FMD_CHUNK = 32768 B (H:645), demod chunk -> usb_send_all (<=64 KB per DEV_WRITE, H:495-510) -> next chunk,
   strictly serial, so the payload phase = demod time + ~5 x ~1.2 ms of USB [C]. Read size / per-read round trip on the host (3 x 64 KB sync
@@ -79,7 +79,7 @@ Floor model: radio cycle = X + 16 + demod(42-48). Today ~100 ms = ~10 windows/s.
       c) cheaper atan2: the sdiv in fmd_atan2_q6 (D:~26) per sample is ~12 cycles; replace by a reciprocal-free form or a 256-entry LUT
          on (min/max) from the top bits; and skip atan2 when |z| is tiny. 
    Risk: medium. M7 hook bug can hang the radio task (needs power cycle); the demod already runs 40 ms without yielding to stock
-   AP tasks (notes/onradio-demod.md:49). Borrow: FelipeCris d4fca1c (research/opendji-forks/SPEED-branches.md, host-side 1.5x by removing
+   AP tasks (notes/onradio-demod.md:49). Borrow: FelipeCris d4fca1c (research/opendji-forks/SPEED-branches.md, (private working log) host-side 1.5x by removing
    per-sample trig, same idea as c); SlayMedia 6e7d941 is the origin of CMD_FM_DEMOD (we rewrote it).
 4. Shrink X by fixing the 5.4 ms transient / skip (F11:554 BANDAID; root cause unknown, F11:8). The DMA writes the 5.4 ms and the M7 throws
    it away: costs 5.4 ms of the 16 ms capture, ~34% of capture time. If it were removed the same video could come from an ~11 ms window.

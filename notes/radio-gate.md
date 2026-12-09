@@ -54,9 +54,9 @@ entry one kills the radio until the next normal bring-up). Runner: `../tools/liv
 `gatepatch/baseline1_gatecycle.txt`, `gatepatch/baseline2_gatecycle.txt`, `gatepatch/hold_gatecycle.txt` (patched).
 
 ## Plan, safest first (written before the later tests below)
+(Obsolete since 2026-12-09: the L1C2 mute-lock fixed the dead third; this list is history.)
 1. Runtime changes of scan-slot words through the hook (fix 14 `r32`/`w32`, data memory only). Done once: no effect.
-2. Dump the plaintext radio firmware code from the goggles you own and read the gate logic (not published: it is DJI
-   code). The write-up of what it turns out to do belongs here.
+2. (firmware-image analysis omitted from the public notes)
 3. If a patch is found that keeps the receiver active, apply it at bring-up and re-run `gate-scan 4000`; the cycle should
    disappear from the log (compare with 507 / 169 ms).
 4. Try the raw I/Q test for the dead third (gain-state hypothesis above).

@@ -9,7 +9,7 @@ Question: with a pair mask, could worker 0 decode chain A and worker 1 chain B o
    (fix26.c process_radio_frame :1613-1625). rms0/rms1 at fix26 ~708 are just the two levels, not samples.
    Both sample streams exist only on the RAW path (s2_usb3_ctl iq / CMD_IQ_CAPTURE: 8 B per pair, word0 = slot0 [I,Q]
    int16, word1 = slot1 [I,Q]; 1.97 MB per 16 ms window = 12x the radio reply) - far too big for the link.
-2. CPU: the A-side (daemon) is NOT the limit. Saved runs (research/ant4/live/B/wt.csv, live2/fixed04/wt.csv): data
+2. CPU: the A-side (daemon) is NOT the limit. Saved runs (research/ant4/live/B/wt.csv, (private working log) live2/fixed04/wt.csv): data
    window dem_us p50 32.2 ms (p90 35 ms), empty windows 3 us; 10.5-11 data windows/s -> demod busy 0.37 core-s per s
    (2 workers ~18 % each). Decoding both chains = ~0.74 core-s/s, still fits two workers.
    The real limit is the M7 + link: data window request->header 18.4 ms (capture), header->end 45.6 ms (M7 reads +
@@ -45,7 +45,7 @@ make the SELECTION on the M7 by sync/demod quality (see below), so only one chai
 Only saved two-chain raw samples found: <scratch>,c}.bin (tools/live_ant01_check.py,
 2026-12-08 01:50; 40x mask 0x03 + 40x mask 0x0c alternating, 0x1e000 B = 30720 pairs each, int16 [I0,Q0,I1,Q1],
 ESP bars at gain 17 = STRONG signal). ~1/3 of captures carry signal (dead third): 15 windows 0x0c, 14 windows 0x03.
-research/ant3, research/ant4 hold only wt.csv/peek logs (no samples). captures/run9_iq dumps are single-chain.
+research/ant3, (private working log) research/ant4 (private working log) hold only wt.csv/peek logs (no samples). captures/run9_iq dumps are single-chain.
 
 ## Offline table (real run: python3 sim/combine/run_table.py; decode = hook discriminator + daemon demod fix9 via
 sim/combine/hs_score.c, state kept across windows; copy in sim/combine/table_ant01.md)
@@ -68,7 +68,7 @@ sim/combine/hs_score.c, state kept across windows; copy in sim/combine/table_ant
 Reading: hsync % = daemon hsync gain / lines in window; it saturates at 20 per 2 ms window (63.6 %) for every 0x0c
 method, so on this strong capture ALL 0x0c methods tie with ANT2 alone (14/15 picture windows). The 2-line SNR is capped
 at ~6 dB by the ESP generator's line jitter (not by RF noise), so it cannot rank them either. FM clicks (|dphi|>1.6 rad)
-do separate [CORRECTED 12-09: this metric counts sync-tip deviation peaks, not clicks; true clicks ANT2 3.4, all combiners 0.5-0.7; see research/combine/mrc-fix-1209.md]: ANT2 16/window, ANT3 184, EGC 65, MRC 124 -> adding the 11 dB weaker ANT3 chain ADDS clicks here
+do separate [CORRECTED 12-09: this metric counts sync-tip deviation peaks, not clicks; true clicks ANT2 3.4, all combiners 0.5-0.7; see research/combine/mrc-fix-1209.md (private working log)]: ANT2 16/window, ANT3 184, EGC 65, MRC 124 -> adding the 11 dB weaker ANT3 chain ADDS clicks here
 (my MRC weights from envelope variance are crude). Selection (rms, M7 pre-score, oracle) always picks ANT2 = no loss.
 Phase alignment is easy: 0x0c chains |rho| 0.93-0.96, phase 5-12 deg, drift < 2 deg within a window (sim/combine/look.py).
 VERDICT: NOT PROVEN that any combining beats the best single antenna; this capture cannot show it (signal too strong,
@@ -86,7 +86,7 @@ ANT3 11 dB below ANT2). No method won -> per the brief, fix27c was NOT built.
 Fix for 0x03 if ever wanted: hook decimates x2 (2-tap avg + skip) when mask has bits 0/1, and never selects a chain
 whose Q/I std ratio < 0.5. Not built.
 
-## Research step: NOT DONE (budget). research/combine/INDEX.md not written.
+## Research step: NOT DONE (budget). research/combine/INDEX.md (private working log) not written.
 
 ## NEXT STEPS
 1. Live capture spec (goggles free): daemon stopped, fresh s2_ap_bringup, bw 4, tune 095e; mask 0x0c ONLY, raw

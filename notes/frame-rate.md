@@ -14,7 +14,7 @@ Capture prefetch with async URBs: the next dump request is sent and its header +
 
 ## What went wrong (stop rule applied)
 1. Bigger sync bulk reads (256 KB / 1 MB / 2 MB instead of 64 KB) in the timing build: after the first one the goggles' USB die did not enumerate, and then the goggles dropped off adb altogether ("Device not responding to setup address", dmesg, 15+ min). Cause: ARGUED (not proven), the Sparrow2 bulk path dislikes >64 KB sync reads; the die dropped and the goggles with it, so the failure was NOT harmless. Retry only with a person present to power-cycle. fix6 was not restored: the goggles are currently NOT on adb and need a power-cycle (notes/run-on-1600.md row 7); I cannot do that.
-2. Because of that fix7 was never run on the goggles. Next helper after power-cycle: `tools/swap_daemon.sh fix6`, then push bin/s2_sdr_daemon.colourfix7_timing as s2_sdr_daemon.fix7t and read /data/local/tmp/odji/timing.txt under bars (period_us, wait_usb_us, demod_us), then push colourfix7 as .fix7.
+2. Because of that fix7 was never run on the goggles. Next helper after power-cycle: `tools/swap_daemon.sh fix6`, then push bin/s2_sdr_daemon.colourfix7_timing (private working log) as s2_sdr_daemon.fix7t and read /data/local/tmp/odji/timing.txt under bars (period_us, wait_usb_us, demod_us), then push colourfix7 as .fix7.
 
 ## Build (reproduces fix6 byte-for-byte for fix6 source; sha 69dbca2d...)
 S=(local data) (fm_cvbs_demod.c = sim/fm_cvbs_demod_fix5.c; fm_cvbs_demod.h and fm_cvbs_demod_fix5.h = sim/fm_cvbs_demod_fix5.h)
@@ -42,5 +42,5 @@ Live result (MEASURED, goggles, same session, ESP OFF so spectrum mode only, no 
 - fix6 serial: 136-146 ms/window (also 140-177 in earlier runs; goggles vary run to run).
 - fix8 (cap 105 ms, worker job 22-45 ms, join wait ~0-15 ms): 128-148 ms, typical 128-132 ms.
 Gain about 8% in spectrum mode, because there the dump is only 105 ms and demod+render 25-35 ms; the main thread still sleeps 15 ms. fix8 seq by canvas header: 4.75-5.15/s vs fix6 4.5/s (same 250 ms gate, so weak evidence). Spectrum canvas pulled from fix8 looks normal (spectrum, waterfall, discriminator panel).
-NOT PROVEN: the locked-picture (colour bars) path. ESP is off, serial untouched. The expected gain there is larger (demod 52 + render 20 + gap 17 hidden behind the 181 ms dump -> ~181 ms/window, ~5.5/s), but it is untested; it was reported 3 seq/s in picture mode on fix6, which means picture mode costs more than the budget above. To test: ESP bars on, run rate20.sh with fix6 then fix8 (bin/s2_sdr_daemon.fix8; fix8t has timing).
+NOT PROVEN: the locked-picture (colour bars) path. ESP is off, serial untouched. The expected gain there is larger (demod 52 + render 20 + gap 17 hidden behind the 181 ms dump -> ~181 ms/window, ~5.5/s), but it is untested; it was reported 3 seq/s in picture mode on fix6, which means picture mode costs more than the budget above. To test: ESP bars on, run rate20.sh with fix6 then fix8 (bin/s2_sdr_daemon.fix8 (private working log); fix8t has timing).
 Goggles left on fix6 (known good, picture path proven). Swap bring-up failed 2 times out of ~8 (known flakiness), retry works.

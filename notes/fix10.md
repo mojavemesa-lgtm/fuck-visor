@@ -1,8 +1,8 @@
 # fix10 = fix9 + shorter radio-mode loop (2026-12-07). OFFLINE ONLY: built, NOT PROVEN live
 
-Files: sim/s2_sdr_daemon_fix10.c (demod unchanged: sim/fm_cvbs_demod_fix9.{c,h}), bin/s2_sdr_daemon.fix10
+Files: sim/s2_sdr_daemon_fix10.c (demod unchanged: sim/fm_cvbs_demod_fix9.{c,h}), bin/s2_sdr_daemon.fix10 (private working log)
 sha256 5988a34db2d879a827a2627750b2d860970cb7950e00999104f03adff70068e4 (fix9 = a0be6f67... rebuilt byte-identical by the same script).
-Build: sim/build10.sh (fix9 recipe: clang aarch64 cortex-a53 -O3 ... freestanding, no warnings). Revert = keep using bin/s2_sdr_daemon.fix9 (nothing of fix9 was edited).
+Build: sim/build10.sh (fix9 recipe: clang aarch64 cortex-a53 -O3 ... freestanding, no warnings). Revert = keep using bin/s2_sdr_daemon.fix9 (private working log) (nothing of fix9 was edited).
 
 ## 1. Per-render budget, RADIO mode (~96 ms; MEASURED = 9.4-10.4 seq/s; everything else CODE or GUESS)
 Loop (main thread, S = sim/s2_sdr_daemon_fix9.c): poll cmds every 40 ms (S:1470) -> dispatch window k-1 to worker (S:1593) -> s2_cmd CMD_FM_DEMOD (S:1611) -> worker_join (S:1625) -> probe -> sleep r.sleep -> status every 250 ms -> next. The request for window k+1 was NOT sent until all of that finished, so the radio sat idle for the whole host tail.
@@ -34,7 +34,7 @@ Reading: period = start-to-start of the capture step (1e6/period = renders/s). h
 - Demod file fm_cvbs_demod_fix9.c byte-identical (cmp), so the picture maths cannot differ. sim/replay.c (raw path, demod only) on 9 stored windows (iq_run9 row3 + row5): fix9-demod vs fix10-build-dir demod gave identical logs and 9/9 identical PPM. WEAK: none of those dumps lock with the current demod (known), and replay.c cannot exercise the daemon's USB loop. The USB ordering (B) is NOT tested offline: no fake-device harness exists. NOT PROVEN until live.
 
 ## 5. Live test (person present; undo = `swap_daemon.sh fix9` / power-cycle goggles)
-adb push bin/s2_sdr_daemon.fix10 /data/local/tmp/, swap as for fix9 (standard script with fix10), wait lock, `set-demod radio`. Bars on air. Each step 30 s, read timing.txt twice + seq rate (rate20.sh / bars_60.py) + analog.status demod=radio, demod_radio_locked/frames (want ~88% like fix9), no `demod=raw-FALLBACK`:
+adb push bin/s2_sdr_daemon.fix10 (private working log) /data/local/tmp/, swap as for fix9 (standard script with fix10), wait lock, `set-demod radio`. Bars on air. Each step 30 s, read timing.txt twice + seq rate (rate20.sh / bars_60.py) + analog.status demod=radio, demod_radio_locked/frames (want ~88% like fix9), no `demod=raw-FALLBACK`:
 1. baseline in fix10: `echo "set-presend 0" >> analog.cmd`, `echo "set-sleep 5" >> analog.cmd` (= fix9 behaviour) -> period, hdr_wait, payload, join_wait, job.
 2. `set-sleep 0` -> expect period -5 ms.
 3. `set-presend 1` -> expect period down, hdr_wait down, presend_used=20/20, miss_total small. Watch lock ratio.

@@ -1,5 +1,7 @@
 # Dead third (507 ms cycle, ~169 ms off): patent search, 2026-12-08
 
+> **Update 2026-12-09:** the dead third is removed by the L1C2 mute-lock (README.md); the search below found nothing on its cause.
+
 ## Verdict
 NOT FOUND. No patent found that describes a ground-unit receive schedule of ~507 ms with ~169 ms off, or any idle-search cycle of that length, or what switches it off.
 Only DJI patent with a ground-unit time structure is US8908573B1 (and family US9596026B2): a 5 ms frame, so 100x too short, with a 1-subframe uplink slot + 1-subframe channel-measure slot + 16/17 downlink. It does NOT match 1/3 off and no 507 ms period. It does say: an unlinked side may "establish the connection via a channel scan", and that the whole frame can be given to uplink when the link is poor. That is the same kind of idea as an idle-search gate, but gives no timing for it.

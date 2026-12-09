@@ -1,6 +1,8 @@
 # Good vs bad starts (8-10 vs ~4 pic/s) - offline analysis of today's labelled runs (2026-12-08)
+
+> **Update 2026-12-09:** written 2026-12-08 on fix28. With the mute-lock about 1 in 5 starts is slow (README.md); the cause is still unknown.
 Offline only (no adb, no goggles). Scripts (scratch, not repo): (scratch folder, not in the repo) gb2.py, gb3.py, gb4.py
-(+ inline checks). Data: research/m7live/{b1,c0-c3,d0-d3}, research/pairpick/live/f30_* (c0c/d03 = pair masks, excluded),
+(+ inline checks). Data: research/m7live/{b1,c0-c3,d0-d3}, (private working log) research/pairpick/live/f30_* (private working log) (c0c/d03 = pair masks, excluded),
 same segment trim as score_live.py (mark+3 s .. end-1.5 s, radio==1). Good = pic/s > 7. f0/f1/f2 have no wt.csv (dead/failtest runs).
 Labels: GOOD b1 c0 c1 c2 c3 d1 a28 b30 e2 e3 h28 (11); BAD d0 d2 d3 e1 e4 f_auto g30 (7).
 Builds on notes/bimodal-1208.md (which found the same split on the earlier s/d/r runs); this re-checks it on today's runs.
@@ -29,7 +31,7 @@ Builds on notes/bimodal-1208.md (which found the same split on the earlier s/d/r
    (9 of 11 good starts at 17983-18087; c1 17403 and d1 17411 are good). It touches at the edge (f_auto 17395 vs c1 17403),
    so it is not a clean separator.
    ARGUED reading: the level sits near a cap. A clipped noise-like signal reads a few % lower than a constant-envelope FM carrier.
-9. The radio's own FM output (fix27 fmdump, earlier runs today, research/ant4/bimodal/d1 d3 d4):
+9. The radio's own FM output (fix27 fmdump, earlier runs today, research/ant4/bimodal/d1 (private working log) d3 d4):
    - good strong windows: DC mean -9.2 or -2.9, low-passed sd ~35-37.
    - bad strong windows (d3): mean ~0.0, low-passed sd 7-12, clipping up to 3 %.
    - a weaker window (rms 9883) in the same bad run d3 is fine: mean -9.1, low-passed sd 36.

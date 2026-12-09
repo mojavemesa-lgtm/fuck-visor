@@ -1,5 +1,7 @@
 # Cheap fixes as patches (2026-12-08)
 
+> **Update 2026-12-09:** the logger is now only a slow-start helper; the stall it also watched is fixed by the settle-gap add-on (`notes/stall-fix-settlegap.md`).
+
 These were done offline only: no adb, no goggles and no swaps. Each patch is made against `sim/s2_sdr_daemon_fix30.c`. Nothing in the existing sources was edited.
 
     sim/patches/01-startup-ping-sync.patch   (job A: quick daemon-only restart)
@@ -56,8 +58,8 @@ A run with startup_stale_skipped > 0 is the case that would have died before.
 
 Undo:
 
-        tools/swap_daemon.sh --std fix28      (or whichever standard is current)
-        cd tools && FIXV=fix28 setsid nohup ./stall_logger.sh >/dev/null 2>&1 &
+        tools/swap_daemon.sh --std fix32      (2026-12-09: was fix28 when written; fix32 is the current standard)
+        cd tools && FIXV=fix32 setsid nohup ./stall_logger.sh >/dev/null 2>&1 &
 
 ## B: skip try2 never ran
 

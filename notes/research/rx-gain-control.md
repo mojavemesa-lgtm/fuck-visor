@@ -2,7 +2,7 @@
 
 Bottom line: NO confirmed runtime RX-gain knob exists in any source we could reach. The SlayMedia gain offsets are an
 unmeasured guess. Best candidate knob is still the link-ctx bytes, but only as "apply at next retune" (untested) and
-with low confidence (~15%). Real gain most likely sits in the RFIC/RXDFE or inside encrypted L1C, outside what fix14 w32 can reach.
+with low confidence (~15%). Real gain most likely sits in the RFIC/RXDFE or inside the radio firmware, outside what fix14 w32 can reach.
 
 ## Q1 SlayMedia fork (commits b85cd33, be8e853, 7f5dc50; branch feat/sdr-safety-guards) - diffs READ in part (b85cd33 head+hook part, be8e853 grep, safety-guards daemon tail); commit messages read in full
 - Measured nothing. Commits are by an AI web session ("Claude Opus 4.6", session link in message), dated 2026-12-08 04:18.
@@ -28,7 +28,7 @@ with low confidence (~15%). Real gain most likely sits in the RFIC/RXDFE or insi
 - Web (snippets only): 3 searches (English x2, Chinese x1); one search was refused by the tool's safety filter, so only two ran fully. Results: nothing on Sparrow/Sparrow2 gain registers.
   Hardware facts only: o-gs dji-firmware-tools wiki WM232 page: Sparrow Cortex-M SDR + IE1000 5.8 GHz PA and LNA parts (so a fixed external LNA exists on the drone; unverified for goggles).
   Possible lead (not read): 40c3 talk "From Silicon to Spectrum: Reverse Engineering DJI's Drone Security Stack" (recovers O4 PHY from firmware). Not checked: Gitee/CSDN/Zhihu code, patents, J-STAGE. "Found nothing" is limited to these queries.
-- Local L1C image (captures/sparrow2_1600/l1c.img, 644 KB): entropy 7.96 bits/byte = still encrypted, cannot disassemble 0x2c57e/0x2c5fc offline (tried once, thumb disasm gives garbage). Route closed unless decrypted code appears.
+- Radio firmware code at 0x2c57e/0x2c5fc was not read (firmware-image analysis omitted from the public notes).
 - Observed gain states: 3 levels ~6 / ~230 / ~1800 counts (x38, x8 ~ 31 dB, 18 dB steps) repeat in the gate scan: typical of discrete LNA/VGA states cycled by stock L1C per scan slot, i.e. control lives in L1C/RFIC, consistent with the link-ctx bytes being inert.
 
 ## Q3 Can the L1C re-apply link-ctx values via an existing hook command?

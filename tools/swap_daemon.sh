@@ -35,7 +35,7 @@ if [ -n "$HOOK_VARIANT" ]; then
     HB_A=$(sha256sum "$HB_SRC" | cut -c1-64); HB_B=$(sha256sum "$HB_DST" | cut -c1-64)
     [ "$HB_A" = "$HB_B" ] || { echo "ABORT: hook blob sha mismatch ($HB_A vs $HB_B)"; exit 1; }
     echo "hook blob sha ${HB_A:0:12} ($HOOK_VARIANT) in place"
-  elif [ ! -f "$HB_DST" ]; then echo "ABORT: no hook blob for HOOK_VARIANT=$HOOK_VARIANT (neither $HB_SRC nor $HB_DST)"; exit 1; fi
+  else echo "ABORT: hook blob $HB_SRC is missing (HOOK_VARIANT=$HOOK_VARIANT). Build it first: sim/build_hooks.sh ${HOOK_VARIANT:-plain} (needs arm-none-eabi-gcc). Not falling back to a blob already on the goggles side."; exit 1; fi
 fi
 # mrc blob + fix30mrc daemon: after the start, 'set-mrc status' must report magic 0x3143524d (word 11), else HARD STOP (blob did not load)
 mrc_magic_check(){

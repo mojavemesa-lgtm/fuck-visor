@@ -1,5 +1,5 @@
 712a713,728
->         # 2026-12-09 L1C2 mute-lock (from yi5/AnalG3N sdr/s2_rf_switch.sh:380-391, MIT, (c) 2026 LAP87 / AnalG3N authors; fw1400 words). ODJI_L1C2=read | write (default off).
+>         # 2026-12-09 L1C2 mute-lock (from yi5/AnalG3N sdr/s2_rf_switch.sh:380-391, MIT, (c) 2026 LAP87 / AnalG3N authors; fw1600 stock words). ODJI_L1C2=read | write (unset = off here; tools/swap_daemon.sh sets it to write by default).
 >         _l1c2 = os.environ.get("ODJI_L1C2", "").strip().lower()
 >         if _l1c2 in ("read", "write"):
 >             _raw = lk_cmd("dw 0x7302a600 0x400", wait=1.0)

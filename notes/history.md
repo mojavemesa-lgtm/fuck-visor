@@ -22,7 +22,7 @@ Measured today (all on antenna 2, colour bars; small samples, so read them as hi
 - fix30 vs fix28, good starts pooled: fix28 10.27 pictures/s (n=4 starts), fix30 9.76 (n=3). About 5 % apart; NOT settled, probably noise. About 6 good starts per build would be needed. Bad starts: 4.10 vs 4.15 (equal). Fix30 stays on because the result was inconclusive, not because it is proven better (`notes/pairpick-1208.md`).
 - Antenna pairs on fix30 lose to antenna 2 alone: pair 0x0c 7.82 pictures/s, pair 0x03 5.98 (pairs use the slow read, about +11 ms per window).
 - Good start vs bad start: after some starts the strong windows give a picture only 3-6 % of the time (good starts 70-99 %). Timing, decoder lock and the settings we log were ruled out. One live run (n=1) suggests the samples are already degraded after that boot and the radio's own demodulator makes it worse. Needs a second run (`notes/research/goodbad-start-1208.md`).
-- Gain byte: the gain table is at 0x71216180, 88 records of 0x38 bytes, gain byte at +0x27. No code that writes or reads it was found in the first radio program chunk; the second chunk is still unread (`notes/research/gain-byte-writer-1208.md`).
+- Gain byte: the gain table is at 0x71216180, 88 records of 0x38 bytes, gain byte at +0x27. Who writes it was not determined (firmware-image analysis omitted from the public notes).
 - Stall snapshot: in 2 stalls (n=2) the seven status registers 0x50020004..0x5002001c read exactly the same as when healthy, so they do not show the stall.
 
 Built and tested offline only, NEVER run on the goggles:

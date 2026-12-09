@@ -18,12 +18,12 @@ Local fork clones were not re-read.
 ## Ranked finds
 
 ### 1. gilankpam/kepyur - docs/DEVELOPMENT.md + native/dsp/*  (commit bd401c4e0a0eed8d4669fdca9d3132200ed26568, GPL-2.0)
-Read: DEVELOPMENT.md speed/latency sections and demod.cpp head = partial; README = snippet; rest of dsp/ not opened.
+Read: DEVELOPMENT.md (private working log) speed/latency sections and demod.cpp head = partial; README = snippet; rest of dsp/ not opened.
 Verdict: MOST USABLE. C++ DSP, IQ in -> frames out, built for ARM64 (Android NDK), arm64 output checked under qemu. Our projects are private: copying is fine, keep GPL-2.0 header/credit.
 Tricks to borrow:
 - native/dsp/demod.cpp: block-wise (<=1024 samples), branch-free so the compiler auto-vectorises: DC removal by block mean, mix by precomputed rotation table (no per-sample sin/cos), halfband /2 decimation, discriminator with branch-free polynomial atan2 (err ~1e-4 rad). The old per-sample loop used a whole phone core at 40 MS/s.
 - native/dsp/video.cpp, line_separator.cpp, sync_levels.cpp, burst_lock.cpp, deinterlace.cpp, field_rhythm.cpp, filter_colour.*: sync detection, colour-burst lock, field handling; float passes per line (luma, chroma, U/V, RGB as separate passes; old double arithmetic + ring masks per pixel were removed).
-- Measured speedups (DEVELOPMENT.md): decode 226->89 ms/s (GCC), 248->75 (NDK clang) per second of 40 MS/s signal; Quest 3S cpu2 @1.65 GHz demod 309 ms, decode ~490-500 ms. Restructuring for vectorisation gave 2.2-3.3x.
+- Measured speedups (DEVELOPMENT.md (private working log)): decode 226->89 ms/s (GCC), 248->75 (NDK clang) per second of 40 MS/s signal; Quest 3S cpu2 @1.65 GHz demod 309 ms, decode ~490-500 ms. Restructuring for vectorisation gave 2.2-3.3x.
 - native/dsp/rings.h, acquire.cpp: ring/queue plumbing. kp_live --framed output (24-byte header KPF1, w, h, seq, decode time) and a latest-frame writer thread so a slow reader never stalls the decoder. Copy this for our canvas writer.
 - channel_filter.h is credited to fpvDROID (another open analog decoder, not looked up).
 - Caveat: lowest rate kepyur is tested at is 20 MS/s (web build). Ours is 15.36 MS/s (10 MHz filtered); untested whether its sync/colour logic holds. Colour subcarrier 3.58 MHz plus FM deviation likely wants wider RF bandwidth; 10 MHz may cost colour or cause moire (unverified guess, could relate to our moire issue).

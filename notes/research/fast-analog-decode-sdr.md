@@ -17,7 +17,7 @@ HackRF over USB host into FPGA; I/Q arrives as islands of 8192 samples with real
 - Test bench tb_sync_dpll.v can punch gaps every 8192 samples (-DGAPEVERY): copy the idea for our sim (--gap-every/--gap-len).
 Verdict: BORROW the algorithm (slicer from measured levels, trailing-edge-armed porch window, learned period, line-integrated vsync). Port from Verilog to C ~100 lines. File: fpga_ulpi_test/src/ntsc_sync_dpll.v, tools/sync_model.py (Python reference model of same arithmetic - port from that). MIT.
 
-### 2. isaacbentley/fpv-drone-analog-rs (GPL-3.0-or-later) - DESIGN.md sec 9, 12 read; demod.rs read in part
+### 2. isaacbentley/fpv-drone-analog-rs (GPL-3.0-or-later) - DESIGN.md (private working log) sec 9, 12 read; demod.rs read in part
 Pure Rust FPV decode, luma only. Tricks:
 - Quadrature discriminator arg(z[n]*conj(z[n-1])). Authors tried fast_math::atan2 and went back to exact atan2 (precision near +-pi hurts picture) - warning for LUT/poly atan: check the wrap region.
 - Luma only: colour dropped on purpose (burst-phase recovery is a big extra pipeline); subcarrier notch used for dot-crawl. = "skip chroma".

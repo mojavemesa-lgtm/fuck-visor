@@ -1,5 +1,7 @@
 # OpenDJI colour-decoder fix
 
+> **Update 2026-12-09:** `colour-fix.patch` (fixes 1-14) is the base, not the current standard. The current standard adds fixes 28-32 (click despiker etc.), the L1C2 mute-lock and the settle-gap add-on; sources are in `../sim/`, start line `tools/swap_daemon.sh --std fix32` (no arguments still runs fix14). The "known glitch" below (drop to about 2 updates/s) was the capture stall, now fixed by the settle-gap add-on.
+
 `colour-fix.patch` changes OpenDJI (https://github.com/LAP87/OpenDJI) files `sdr/fm_cvbs_demod.c`, `sdr/fm_cvbs_demod.h`
 and `sdr/s2_sdr_daemon.c`. Apply in an OpenDJI checkout prepared as in `../notes/reproduce.md`:
 
@@ -7,7 +9,7 @@ and `sdr/s2_sdr_daemon.c`. Apply in an OpenDJI checkout prepared as in `../notes
 cd OpenDJI && patch -p1 < /path/to/free-visor/decoder/colour-fix.patch && cd sdr && ./build.sh
 ```
 
-`colour-fix.patch` is the STANDARD build (private sync 4, 2026-12-08): fixes 1-14, details and proof level in `../notes/decoder-colour-fix.md`, `../notes/decoder-fixes-2-to-4.md`, `../notes/decoder-fixes-5-to-10.md`, `../notes/decoder-fixes-11-to-14.md`:
+`colour-fix.patch` is the fix-14 build (the standard on 2026-12-08, now the base; private sync 4): fixes 1-14, details and proof level in `../notes/decoder-colour-fix.md`, `../notes/decoder-fixes-2-to-4.md`, `../notes/decoder-fixes-5-to-10.md`, `../notes/decoder-fixes-11-to-14.md`:
 1. colour killer compares the burst with measured noise, hysteresis, higher chroma gain cap (on air: full colour);
 2-4. interlace field-2 relock, vertical-interval blanking, line counter reset per capture window, H-sync re-phase after a gap;
 5. V-sync from a train of broad pulses (cures a rolling picture caused by false V-syncs);
@@ -21,7 +23,7 @@ cd OpenDJI && patch -p1 < /path/to/free-visor/decoder/colour-fix.patch && cd sdr
     - fix 13: `gate-scan N` measures the receiver's listen cycle (run live: 507 ms, see `../notes/radio-gate.md`); `set-phase` and `mem-survey` are host-tested only, never run on the goggles.
     - fix 14: `r32 ADDR [COUNT]` / `w32 ADDR VAL`, radio data memory only, refused for code/TX addresses; used live for the slot-flag and gain-byte tests.
 
-(Fix 7, async USB prefetch, did not work and is not in the patch.) After applying, push the built daemon to the goggles as `/data/local/tmp/s2_sdr_daemon.fix14` and run `../tools/swap_daemon.sh` (no arguments = the standard: fix 14, on-radio demod, `set-gate 0`, antenna fixed to the diversity pick; 20.2 canvas updates/s against 11.6 for the earlier fix 11 settings, measured once, three settings changed together). Known glitch: now and then the daemon drops to about 2 updates/s; run the script again (restart, not a fix; `../notes/radio-gate.md`).
+(Fix 7, async USB prefetch, did not work and is not in the patch.) After applying, push the built daemon to the goggles as `/data/local/tmp/s2_sdr_daemon.fix14` and run `../tools/swap_daemon.sh` (no arguments = the standard: fix 14, on-radio demod, `set-gate 0`, antenna fixed to the diversity pick; 20.2 canvas updates/s against 11.6 for the earlier fix 11 settings, measured once, three settings changed together). Known glitch: now and then the daemon drops to about 2 updates/s; run the script again (stall fixed 2026-12-09; a slow start can still happen, re-run the bring-up; restart, not a fix; `../notes/radio-gate.md`).
 
 `gate-tests/` holds two bring-up patches that were TESTED AND DID NOT HELP (one kills the radio until the next normal bring-up). Do not apply them for normal use.
 

@@ -1,5 +1,7 @@
 # m7-speed-1208: make the M7 add-on (CMD_FM_DEMOD) faster - 2026-12-08. STATUS: WORKS LIVE after a daemon fix (see "Cause found"); mode 2 = ~21 % less header->end; NOT the standard (fix26 was the standard then)
 
+> **Update 2026-12-09:** Historical log of 2026-12-08. The fix28 / m7fast faster add-on later FAILED live; Current standard: fix32 + settle-gap add-on + L1C2 mute-lock, antenna mask 0x04 (start line `tools/swap_daemon.sh --std fix32`, see README.md). Do not follow the "end on fix26 / fix28" lines below.
+
 ## Facts gathered (sources)
 - Hook source in use (fix25/26/27 = ant4 blob): sim/hook_ant4/hook_ant4.c (+ s2_fm_disc.h, s2_addr_guard.h, s2_ap_hook.ld).
   Build line (notes/ant4-auto-1208.md:13): `arm-none-eabi-gcc -mcpu=cortex-m7 -mthumb -Os -ffreestanding -fno-builtin -nostdlib
@@ -13,10 +15,10 @@
 - Single-antenna masks (0x04/0x08): 1 sample per 8-B pair (one populated word; hook picks slot by rms).
   npairs 245760 per 0x1e0000, skip 82944 -> 162816 samples demodulated/sent per data window.
 - fmd_run (s2_fm_disc.h:46-70): per sample 1 uncached LDR (volatile) + DC sub + cross/dot + fmd_atan2_q6 (1 UDIV) + 1 STRB.
-- Stock AP image captures/sparrow2_1600/ap.img is ENCRYPTED (entropy 7.9994, no 0xE000ED14 literals) -> whether stock enables
+- The stock AP firmware was not read (firmware-image analysis omitted from the public notes) -> whether stock enables
   the D-cache (CCR.DC), which MPU regions are free, and the M7 clock are UNKNOWN offline -> need a live probe (cmd 19).
 - Timing split ARGUED from existing numbers: header->end 45.6 ms / 162816 samples = 280 ns/sample; USB 163 KB at ~27 MB/s
-  (findings rxdfe-and-iq-streaming.md:5) ~ 6 ms (37 ns/sample) -> ~243 ns/sample read+compute. CMD_IQ_STREAM_I8 decim=1
+  (findings rxdfe-and-iq-streaming.md (private working log):5) ~ 6 ms (37 ns/sample) -> ~243 ns/sample read+compute. CMD_IQ_STREAM_I8 decim=1
   (same 1 uncached LDR per sample + 2 byte stores, 8.23 MB/s incl. USB) -> ~169 ns/sample read+convert. So read ~150-165 ns,
   compute ~75-90 ns per sample (ARGUED, not measured).
 
@@ -38,7 +40,7 @@ m7_mode, m7_demod_cyc_avg, m7_usb_cyc_avg, m7_fast_n. cmd 18 error/timeout or ba
 (stderr + analog.status m7=off-FALLBACK), never silent.
 Cached demod (whole ring) NOT built: needs probe answers (DC on? free regions?) and r0p1 Write-Through erratum check.
 
-## Research finds (2026-12-08; files research/m7-speed/web-memsys.md, web-atan.md)
+## Research finds (2026-12-08; files research/m7-speed/web-memsys.md, (private working log) web-atan.md)
 - Arm Cortex-M7 TRM DDI 0489F (read in full, the chapter text; r1p2-era manual, so r0p1 differences are unchecked): non-cacheable Normal loads
   are "INCR N (N:1-4) 64-bit read transfers, for individual loads and load multiples". So one LDM inside a 32-B line = ONE burst.
   Bursts split at 32-B boundaries. No data-side prefetch. 32-B line fill = 4-beat wrap burst.
@@ -65,7 +67,7 @@ Cached demod (whole ring) NOT built: needs probe answers (DC on? free regions?) 
   :2641 direct send (fm_cmd/fm_a2); :2647 pre-send compare (unchanged, compares the same fm_cmd words); :2664 failure (cmd-18 branch
   first, then fix9's); :2687 pre-send (fm_cmd/fm_a2); :2697 bad-reply (unchanged: payload is already cmd-16 shaped); :1613
   process_radio_frame (unchanged).
-- Checks (MEASURED, host): fix26 rebuilt from source with build26.sh into scratch = byte-identical to bin/s2_sdr_daemon.fix26
+- Checks (MEASURED, host): fix26 rebuilt from source with build26.sh into scratch = byte-identical to bin/s2_sdr_daemon.fix26 (private working log)
   (6d465bed...). sim/fix28_hosttest.sh compiles the daemon's own m7 block: strip of a cmd-18 reply = cmd-16 bytes and length
   (synthetic 162832 B and real ant01/ac/0.3.bin), bad magic/short/len 0/status!=0 -> refused with the right reason, request words
   for m7 2/0/off (off = fix26's exact words): PASS. NOT covered offline: the main-loop fallback branch, set-m7/m7-probe parsing,
@@ -74,7 +76,7 @@ Cached demod (whole ring) NOT built: needs probe answers (DC on? free regions?) 
 
 ## Hook m7fast (built 2026-12-08, commit 78f4f78)
 - sim/hook_m7fast/ (copy of hook_ant4 + cmd 18 FM_DEMOD_FAST + cmd 19 M7_PROBE; new s2_fm_disc_fast.h). Blob
-  bin/s2_ap_hook_g3.m7fast.bin 8999 B (sha256 85a755f2...), fits the 24 KB ITCM; copied to OpenDJI sdr/ and picked by
+  bin/s2_ap_hook_g3.m7fast.bin (private working log) 8999 B (sha256 85a755f2...), fits the 24 KB ITCM; copied to OpenDJI sdr/ and picked by
   ODJI_HOOK=m7fast in s2_ap_bringup.py:572.
 - Host check (MEASURED): fmd_run vs fmd_run_fast, modes 1/2, on real captures (iq_run9 + ant01/ac), both slots, many
   skip/start/wrap offsets: 250880 cases, 26.2 G samples, 0 mismatches = BYTE-IDENTICAL (rerun independently on 3 ant01 files:
@@ -96,10 +98,10 @@ Cached demod (whole ring) NOT built: needs probe answers (DC on? free regions?) 
   engine unknown), cached whole-ring demod (wait for the probe: CCR.DC, free MPU region, r0p1 erratum).
 
 ## Live test plan (NOT run; needs the goggles free; each daemon run < 100 s uptime)
-Build pair: daemon bin/s2_sdr_daemon.fix28 + hook blob s2_ap_hook_g3.m7fast.bin (swap_daemon.sh picks it for fix28*).
+Build pair: daemon bin/s2_sdr_daemon.fix28 (private working log) + hook blob s2_ap_hook_g3.m7fast.bin (swap_daemon.sh picks it for fix28*).
 Same session, same channel/antenna (ANT2 = mask 0x04), ESP bars on, compare against fix26 ANT2.
 ```
-adb push bin/s2_sdr_daemon.fix28 /data/local/tmp/s2_sdr_daemon.fix28
+adb push bin/s2_sdr_daemon.fix28 (private working log) /data/local/tmp/s2_sdr_daemon.fix28
 tools/swap_daemon.sh --std fix26           # baseline: 60-90 s, note analog.status demod_radio_frames + wintime rows
 tools/swap_daemon.sh --std fix28           # m7fast hook; then in analog.cmd:
   m7-probe                                 # read-only; peek.txt gets "m7probe IDX 0x..." (CCR.DC, MPU, MHz, read bench)
@@ -119,8 +121,8 @@ Only AFTER the probe: `m7-probe 1` (cached bench) if CCR.DC=1 and a region 13-15
 - A wrong trailer or an old blob -> fix28 falls back loudly to cmd 16 (m7=off-FALLBACK), so a pairing mistake costs speed, not picture.
 
 ## Live result 12-08 (MEASURED; fix28 did NOT work live)
-Runs: research/m7live/ (run_m7.sh = fresh swap + optional set-m7 N + optional read-only m7-probe + 40 s segment; scored with research/ant4/live/score_live.py).
-Needed first: `adb push bin/s2_sdr_daemon.fix28 /data/local/tmp/` (swap_daemon.sh --std fix28 fails with "cp: bad ..." otherwise).
+Runs: research/m7live (private working log)/ (run_m7.sh = fresh swap + optional set-m7 N + optional read-only m7-probe + 40 s segment; scored with research/ant4/live/score_live.py (private working log)).
+Needed first: `adb push bin/s2_sdr_daemon.fix28 (private working log) /data/local/tmp/` (swap_daemon.sh --std fix28 fails with "cp: bad ..." otherwise).
 
 | run | build / mode | start | windows/s | pictures/s | header->end ms (median) | M7 cycles |
 |---|---|---|---|---|---|---|
@@ -158,13 +160,13 @@ Needed first: `adb push bin/s2_sdr_daemon.fix28 /data/local/tmp/` (swap_daemon.s
   (69648 B); the address guard has no rodata.
 - Fix: s2_sdr_daemon_fix28.c m7_strip_trailer: status ignored ((void)status + comment); magic/short/len checks kept.
   sim/fix28_hosttest.c: status 0x731d8001 must now PASS (was: must be refused). Host test PASS. Rebuilt with build28.sh:
-  bin/s2_sdr_daemon.fix28 sha256 995173ad... (old one kept at (scratch folder, not in the repo)).
+  bin/s2_sdr_daemon.fix28 (private working log) sha256 995173ad... (old one kept at (scratch folder, not in the repo)).
   Hook blob m7fast UNCHANGED (85a755f2...).
 - Flip fail->work (MEASURED): same hook blob, only the daemon fixed -> c1/c2/c3 all run on cmd 18 (m7_fast_n ~1050-1130,
   m7_mode_used = requested mode, demod=radio, no fallback). Command 16 is still the unchanged code in the same blob; it is the
   fallback (set-m7 off) and was not separately re-run live this round.
 
-## Live numbers 12-08 (same session, ANT2 mask 0x04, 40 s segments, research/m7live/c0..c3)
+## Live numbers 12-08 (same session, ANT2 mask 0x04, 40 s segments, research/m7live/c0..c3 (private working log))
 All four starts GOOD (> 7.7 pic/s, notes/bimodal-1208.md). header->end = median over full radio windows (bytes > 100000) of wt.csv
 (whole run incl. a few s before the segment). M7 cycles = analog.status m7_demod_cyc_avg (avg of the last 64 replies, INCLUDES
 empty/weak windows with ~0 demod, so it is lower than a full window).
@@ -184,7 +186,7 @@ empty/weak windows with ~0 demod, so it is lower than a full window).
 - What this means: with mode 2, reads are ~19 cyc/sample, so the rest (~40-60 cyc) is the compute (atan2 + UDIV); the next lever
   is compute, not memory. The cached-ring idea would need turning the D-cache ON for the whole core (CCR.DC=0) - risky, not tried.
 
-## Fallback fix + A/B 12-08 09:00-09:15 (fix28 build 44230051, ANT2 mask 0x04, research/m7live/f*, d*)
+## Fallback fix + A/B 12-08 09:00-09:15 (fix28 build 44230051, ANT2 mask 0x04, research/m7live/f*, (private working log) d*)
 ### Fallback root cause (MEASURED on the host, reproduced on the old source)
 - Bug: when a cmd-18 reply was read whole but its content was refused (bad trailer), s2_recv_inner returned -1 ("stream out of
   step"). s2_recv then skipped the bundled R32 gain-word reply that wintime puts behind every capture. The next cmd-16 read got

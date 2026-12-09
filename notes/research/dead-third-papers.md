@@ -1,4 +1,6 @@
 # Dead third (507 ms cycle / ~169 ms gap): public papers and talks on DJI link timing. 2026-12-08
+
+> **Update 2026-12-09:** the dead third is removed by the L1C2 mute-lock (README.md); the search below found nothing on its cause.
 Angle: academic papers and conference talks only. Labels: [FULL] read in full text, [PART] fetched, only parts read, [SNIP] search snippet.
 
 ## VERDICT

@@ -1,5 +1,7 @@
 # Recorded standard 2026-12-08 08:45: fix26 daemon + "ant4" radio add-on + fixed antenna 2
 
+> **Update 2026-12-09:** Superseded by the fix32 standard (see README.md; start line `tools/swap_daemon.sh --std fix32`). The mid-run stall described below is fixed by the settle-gap add-on (`notes/stall-fix-settlegap.md`); the dead third is removed by the L1C2 mute-lock. The text below is the 2026-12-08 snapshot.
+
 This is what ran on the goggles at the time of recording. It is a snapshot, not a claim that the problems below are solved.
 
 ## What runs

@@ -50,7 +50,7 @@ Canvas seq advances per window, so video seq/s = windows/s and one displayed pic
 7. Overlap USB read with M7 demod (pipelined CMD_FM_DEMOD: arm next while reading previous): large possible gain, needs hook protocol change; risk high.
 Cheapest safe: 1 (viewer) after step 2 confirms. Cheapest daemon change: 3 (sleeps).
 
-## Fork tricks (SPEED-branches.md)
+## Fork tricks (SPEED-branches.md (private working log))
 - 1bcec10 (8 ms window, no post-frame sleep, viewer poll 500 Hz): the only one touching the capture window; hits the USB-bound raw case, partly this gap's capture side. Its "sdr_view poll 20 Hz -> 500 Hz" is a viewer-side change on the goggles screen, not our PC viewer. Does not address a gzip/adb viewer cap.
 - b4c44bb (skip FFT when video active): already in ours (S:920, skip_fft); explains why video worker is light, does not help the gap.
 - d4fca1c (faster demod, host +54 %): only worker CPU, which is hidden behind USB; negligible for seq.
@@ -62,7 +62,7 @@ b) fix9t timing.txt in each mode (cap_us/wait_us/job_us/period_us).
 c) `gzip -1 -c canvas | wc -c` on the goggles for a spectrum and a video canvas, and `time` of it.
 d) Note: an earlier note says spectrum unlocked is raw/105 ms path: ~7/s max by code, so "2x video" in daemon seq would need video < 4/s, contradicting the 10.4 measure: another reason to suspect the viewer or a different measurement basis.
 
-Reused/Adapted/New: Reused notes/frame-rate.md timings and SPEED-branches.md; New: code trace.
+Reused/Adapted/New: Reused notes/frame-rate.md timings and SPEED-branches.md (private working log); New: code trace.
 
 # ADDENDUM (observation: PC window showed ~5 fps spectrum, 3-4 fps bars; daemon seq on bars = 10.4/s)
 ## Revised answer

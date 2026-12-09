@@ -13,9 +13,15 @@ Index (one line each; newest topic last):
 - `radio-rx-gating.md`: first look at the receiver's active/idle cycle from OpenDJI notes. Its 51/60 ms figure is WRONG for our unit; measured 507 ms, see `../radio-gate.md`.
 - `radio-turnaround.md`: why the radio takes about 70-90 ms to hand over one 16 ms window and where time could be saved (hook source reading).
 - `radio-side-speed.md`: ways to get more air time per second out of the radio's own core; free-RAM survey.
-- `rx-gate-firmware.md`: where the gate could live in the radio firmware images (offline reading, nothing patched).
 - `upstream-raw-stream.md`: OpenDJI's raw I/Q stream mode: verdict do not adopt as a speed-up (not gapless, gate untouched).
 - `web-closed-radio-sdr-tricks.md`: tricks other projects use on closed radios; what maps to ours.
 - `rx-gain-control.md`: can the receiver gain be set by hand; what the SlayMedia fork's "gain lock" writes (no effect here, see `../radio-gate.md`).
 - `gap-tolerant-decode.md`: how other decoders coast through receive gaps (reading only, untried).
 - `dead-third-papers.md`, `dead-third-patents.md`: searched papers, talks and patents for the 507 ms cycle: not found.
+
+Added 2026-12-09 (copied from the working log; leads and analyses of AnalG3N, an open-source analog receiver, MIT licence):
+- `analg3n-findings-1209.md`, `analg3n-vs-opendji-diff-1209.md`, `analg3n-next-steps-1209.md` - what AnalG3N does that upstream OpenDJI and this repo lacked.
+- `analg3n-radiochip-1209.md`, `analg3n-daemon-1209.md`, `analg3n-decoder-1209.md` - its radio-chip steps, daemon and decoder, read side by side with ours.
+- `analg3n-postfilter-sim-1209.md`, `analg3n-tbc-sim-1209.md` - our recorded-capture simulations of its filters.
+- `web-1600-clues-1209.md`, `other-repos-1600-clues-1209.md` - ideas from other repos for firmware 1600.
+- `dead-third-filings.md` - public radio-certification paperwork: the goggles do not transmit in the dead third.

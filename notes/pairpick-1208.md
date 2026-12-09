@@ -1,5 +1,7 @@
 # pairpick-1208: pair 0x03 made usable + per-slice chain pick on the radio add-on (fix29), 2026-12-08 - BUILT + HOST-TESTED, LIVE NOT PROVEN
 
+> **Update 2026-12-09:** Historical, 2026-12-08. Pair-pick (fix29) was not adopted. Current standard: fix32 + settle-gap add-on + L1C2 mute-lock, antenna mask 0x04 (start line `tools/swap_daemon.sh --std fix32`, see README.md). Ignore the "end on fix26/fix30" lines below.
+
 ## Dead-Q / 0x03 rate verdict (MEASURED offline, (scratch folder, not in the repo) 14 strong 0x03 + 15 0x0c windows)
 - 0x03 is NOT a 30.72 MS/s stream: every 32-bit word is HELD for 2 pair slots. word0 equal over pairs (2k+1,2k+2) in 100.0 %
   of 27 signal windows, word1 equal over (2k,2k+1) in 100.0 % (0x0c neighbours equal 0.05 %). So each chain really is 15.36 MS/s,
@@ -7,7 +9,7 @@
   (sim/combine/lanes.py, deadq.py)
 - Lane health (R^2 of each lane vs the common FM signal found by CMA, median of windows): 0x0c I0 0.98 Q0 0.98 I1 0.96 Q1 0.96;
   0x03 I0 0.99 Q0 0.49 I1 0.99 Q1 0.00. So in pair mode 0x03 the ANT1 Q lane carries NO signal and the ANT0 Q lane only about half.
-- ANT1 hardware Q is ALIVE: single mask 0x02 (ANT1 alone, word0) decoded full-hsync windows live: research/ant4/live/A/wt.csv
+- ANT1 hardware Q is ALIVE: single mask 0x02 (ANT1 alone, word0) decoded full-hsync windows live: research/ant4/live/A/wt.csv (private working log)
   mask 0x02 n 175 data windows, hsync>=100 in 39 % (FM needs both I and Q). VERDICT: the dead Q is a property of the 0x03
   pair capture mode (how the radio packs two chains 0+1), NOT a broken ANT1 receiver; also not a read mistake of ours in the
   sense of a wrong offset (I lanes are perfect). Which register would give a clean 0x03 layout: UNKNOWN.
@@ -39,9 +41,9 @@ by set-auto4 as before (default candidate list unchanged).
 
 ## Built (worker)
 Files: sim/hook_pairpick/{hook_pairpick.c,s2_pairpick.h,hosttest.c,+ant4 copies}, sim/s2_sdr_daemon_fix29.c, sim/build29.sh,
-sim/fix29_hosttest.{sh,c}, bin/s2_sdr_daemon.fix29, bin/s2_ap_hook_g3.pairpick.bin (also copied to OpenDJI sdr/; sdr/s2_ap_bringup.py got an
+sim/fix29_hosttest.{sh,c}, bin/s2_sdr_daemon.fix29, (private working log) bin/s2_ap_hook_g3.pairpick.bin (private working log) (also copied to OpenDJI sdr/; sdr/s2_ap_bringup.py got an
 `ODJI_HOOK=pairpick` block, backup s2_ap_bringup.py.bak-20261208-pairpick, outside the repo), tools/swap_daemon.sh (fix29 case + AMASK; backup in scratch/fix29).
-sha256: daemon.fix29 1c43dcae571eff3b3932742581812a00f88fe0e137ff64d2b3f9c5fbaf12f160; hook blob: see bin/SHA256SUMS. Blob 6323 B (ant4 5383, m7fast 8999; linker limit 24K).
+sha256: daemon.fix29 1c43dcae571eff3b3932742581812a00f88fe0e137ff64d2b3f9c5fbaf12f160; hook blob: see bin/SHA256SUMS. (private working log) Blob 6323 B (ant4 5383, m7fast 8999; linker limit 24K).
 Recipe proof: hook_ant4.c rebuilt with the notes line is byte-identical to s2_ap_hook_g3.ant4.bin.
 Tests: fix29_hosttest (all fix26 tests PASS: "fix29 AUTO4 tests: PASS (mask 0)", "RESULT: PASS (order/seq)"; test 2 row-tail check moved to the last 15 columns).
 hook host test summary lines:
@@ -61,7 +63,7 @@ Risks: not run on the goggles; hold stride-2 on 0x01/0x02 single masks is data-d
   hold found 14/14 strong 0x03, 0/15 0x0c; mode 1 picks ANT0 + marks ANT1 bad 14/14; picks ANT2 15/15 on 0x0c (clicks 0.8 vs 42.0);
   decimated + picked 0x03 decode 89.0 % hsync (12/14 picture windows) vs 14.1 % (0/14) for the old rms-picked undecimated decode.
   Re-run by the lead: `pairpick hook tests: PASS`, fix29 host test `fix29 AUTO4 tests: PASS`, `RESULT: PASS (order/seq)`.
-- MEASURED live earlier (research/ant4/live/A): single mask 0x02 gives pictures (39 % of 175 data windows hsync >= 100) -> ANT1 Q is
+- MEASURED live earlier (research/ant4/live/A (private working log)): single mask 0x02 gives pictures (39 % of 175 data windows hsync >= 100) -> ANT1 Q is
   alive in hardware. Dead-Q VERDICT: a pair-mode (0x03 packing) artifact, not hardware; the register that would give a clean
   0x03 layout is UNKNOWN.
 - ARGUED: pre-check costs ~3.3 % of M7 time per full window (7 % on hold windows; host ratio 66 us vs 124 us scaled to 245760 pairs).
@@ -76,9 +78,9 @@ The default AUTO list is unchanged (04 08 01 02 0c). To try 0x03 in AUTO on fix2
 ## Live test plan (goggles free; each run = fresh swap, < 100 s daemon uptime; ESP colour bars at gain 17; same session)
 ```
 cd <repo root>
-adb push bin/s2_sdr_daemon.fix29 /data/local/tmp/s2_sdr_daemon.fix29   # sha256 1c43dcae571e...f160
-# hook blob: swap_daemon.sh fix29 case sets ODJI_HOOK=pairpick (bin/s2_ap_hook_g3.pairpick.bin, already in OpenDJI sdr/)
-P=research/pairpick/live/run_one29.sh          # DIR AMASK [cmd] [FIX]; 40 s segment, dump wintime, pull wt.csv
+adb push bin/s2_sdr_daemon.fix29 (private working log) /data/local/tmp/s2_sdr_daemon.fix29   # sha256 1c43dcae571e...f160
+# hook blob: swap_daemon.sh fix29 case sets ODJI_HOOK=pairpick (bin/s2_ap_hook_g3.pairpick.bin, (private working log) already in OpenDJI sdr/)
+P=research/pairpick/live/run_one29.sh (private working log)          # DIR AMASK [cmd] [FIX]; 40 s segment, dump wintime, pull wt.csv
 $P r26_04  0x04 ''            fix26   # baseline: fix26 ANT2 fixed (the standard)
 $P r29_04  0x04                       # fix29, ANT2: must equal the baseline (mode 0 path for single masks)
 $P r29_03  0x03                       # the pair: expect hold=1 rows, pick slot0, bad1=1, pictures > 0 (fix26 gave 0)
@@ -87,7 +89,7 @@ $P r29_0c  0x0c                       # pair 2+3, pick mode pre (default)
 $P r29_0cr 0x0c 'set-pick rms'        # same, old rms pick: compare picture/s and clk0/clk1
 $P r29_auto 0 'set-auto4 0x04 0x08 0x01 0x03 0x0c'   # AUTO with 0x03 in the list
 $P r26_04b 0x04 ''            fix26   # baseline again (drift check)
-for d in research/pairpick/live/r*; do echo $d; python3 research/ant4/live/score_live.py $d; done
+for d in research/pairpick/live/r* (private working log); do echo $d; python3 research/ant4/live/score_live.py (private working log) $d; done
 # per run, from wt.csv last columns: share of hold=1, pick (slot) counts, median clk0/clk1, bad0/bad1
 ```
 Pass marks: r29_04 within noise of r26_04/r26_04b (picture/s); r29_03 picture/s > 0 and near r29_01; r29_0c (pre) >= r29_0cr (rms);
@@ -113,7 +115,7 @@ tools/swap_daemon.sh --std fix26
 - Reused: sim/hook_ant4 (copied whole to sim/hook_pairpick), s2_fm_disc.h discriminator, fm_cvbs_demod_fix9.c, fix26 daemon + host tests,
   score_live.py, ant01/ac captures.
 - Adapted: hook_ant4.c run_fm_demod_cmd -> hook_pairpick.c (stride, pick); fix26 -> fix29 (pick mode, info decode, hold score);
-  research/ant4/live2/run_one.sh -> research/pairpick/live/run_one29.sh (FIX arg, own folder).
+  research/ant4/live2/run_one.sh (private working log) -> research/pairpick/live/run_one29.sh (private working log) (FIX arg, own folder).
 - New: s2_pairpick.h (hold detect, lane health, click pre-check), sim/combine/deadq.py, lanes.py, hook hosttest.c.
 
 ## Merged build fix30 (2026-12-08 ~09:15, offline only; live NOT run)
@@ -135,18 +137,18 @@ fix30 = three-way merge of fix28 (m7fast, committed 33d8a3c) and fix29 (pairpick
   fix28 m7 USB/fallback test on fix30's own block "PASS (162832 payload bytes, synthetic)"; new "fix30 routing tests: PASS"
   (0x04/0x08 -> cmd 18, a2 = fix28's fm_a2 byte for byte; 0x0c/0x03 -> cmd 16 + pick bits); "fix25 unit tests: PASS",
   a4 tests 1-8 PASS, "fix30 AUTO4 tests: PASS (mask 0)", "RESULT: PASS (order/seq)". 0 FAIL lines.
-- Files: sim/s2_sdr_daemon_fix30.c, sim/build30.sh, sim/fix30_hosttest.{c,sh}, sim/hook_m7pick/, bin/s2_sdr_daemon.fix30
-  (e0dc7b7f...), bin/s2_ap_hook_g3.m7pick.bin (5a6e0965..., also in OpenDJI sdr/), tools/swap_daemon.sh fix30 case,
+- Files: sim/s2_sdr_daemon_fix30.c, sim/build30.sh, sim/fix30_hosttest.{c,sh}, sim/hook_m7pick/, bin/s2_sdr_daemon.fix30 (private working log)
+  (e0dc7b7f...), bin/s2_ap_hook_g3.m7pick.bin (private working log) (5a6e0965..., also in OpenDJI sdr/), tools/swap_daemon.sh fix30 case,
   OpenDJI sdr/s2_ap_bringup.py ODJI_HOOK=m7pick block (backups in (scratch folder, not in the repo)).
 
 ### fix30 live test plan (about 20 min; ESP colour bars at gain 17; each run = fresh swap, 30 s, < 100 s uptime)
 ```
-cd <repo root>; P=research/pairpick/live/run_one29.sh; export SEG=30
+cd <repo root>; P=research/pairpick/live/run_one29.sh (private working log); export SEG=30
 $P f30_26_04  0x04 ''            fix26   # 1 baseline: fix26 ANT2 (the standard)
 $P f30_04     0x04 ''            fix30   # 2 fix30 ANT2, m7 2 (default): must be >= baseline
 $P f30_0c     0x0c 'set-pick pre' fix30  # 3 pair 2+3, pre-check pick
 $P f30_03     0x03 ''            fix30   # 4 pair 0+1 (hold decimation)
-for d in research/pairpick/live/f30_*; do echo $d; python3 research/ant4/live/score_live.py $d; grep -a -i 'm7\|error\|fallback' $d/tail.txt; done
+for d in research/pairpick/live/f30_* (private working log); do echo $d; python3 research/ant4/live/score_live.py (private working log) $d; grep -a -i 'm7\|error\|fallback' $d/tail.txt; done
 ```
 Label each run GOOD start (> 7.7 pic/s, notes/bimodal-1208.md) or BAD start before comparing; a BAD start is re-run once.
 Check: run 2 peek/status shows m7=2 (not off-FALLBACK) and total_s < 100; runs 3/4 show cmd-16 rows with hold/pick columns.
@@ -154,7 +156,7 @@ End on the best equal-or-better build: if run 2 >= run 1 and no fallback, finish
 (or the pair mask if 3/4 beat 2); otherwise end with `$P f30_end 0x04 '' fix26` (the standard).
 
 ## fix30 live (2026-12-08 09:17-09:31; ESP colour bars; fresh swap each, 30 s segment, uptime 42-43 s at capture)
-Script: research/pairpick/live/run_one30.sh (= run_one29.sh + status.txt grab). Scores: score_live.py + research/m7live/hdrend.py.
+Script: research/pairpick/live/run_one30.sh (private working log) (= run_one29.sh + status.txt grab). Scores: score_live.py + research/m7live/hdrend.py. (private working log)
 Step 1: the fix28 fallback fix (33d8a3c) was ALREADY in fix30 (merged after it); the only later fix28 change (007df34, status
 buf 512->2048) was already ported. Nothing to port; fix30_hosttest.sh re-run: 0 FAIL. swap_daemon.sh fix30 case was already
 committed. stall_logger.sh ladder a now re-sends set-amask for fix3x too (commit eadfb4f).
@@ -179,7 +181,7 @@ All runs: m7=2, no fallback, no daemon death, no frozen frame, usb_resync only t
   read (cmd 16 plain) is the likely reason 0x0c is slow (ARGUED, m7_usb_cyc_avg 9.8M vs ~2.7M).
 
 ## fix30 vs fix28 repeats (2026-12-08 09:38-09:50; ESP colour bars; ANT2 mask 0x04, m7 2; fresh swap each, 30 s, uptime ~42 s)
-Script: research/pairpick/live/run_one30.sh via rep_loop.sh (alternating), scores score_live.py. Loop stopped after run 5 on
+Script: research/pairpick/live/run_one30.sh (private working log) via rep_loop.sh (alternating), scores score_live.py. Loop stopped after run 5 on
 the coordinator's change of priority (09:44: offline analysis says the gap is run-to-run noise) -> 3 fix30 + 2 fix28 new runs.
 MEASURED (run, build, start, win/s, pic/s):
 - f30r_1_30 fix30 BAD  24.0  4.05
@@ -206,7 +208,7 @@ Pooled with a28, b30, e1-e4, g30, h28 (good = > 7.7 pic/s):
   as set-mode (before capture starts). The later send stays. Default 0x04; AMASK=0 = AUTO4. MEASURED after the fix: peek
   shows "amask applied to capture request = 0x04" from the first line (f30ab_1).
 
-### Bad start: arm path vs radio path (coordinator question; research/pairpick/live/armradio_bad.sh + score_armradio.py)
+### Bad start: arm path vs radio path (coordinator question; research/pairpick/live/armradio_bad.sh (private working log) + score_armradio.py)
 Fresh fix30 ANT2 start, radio locked rate at 18-22 s uptime, then set-demod arm 20 s, then set-demod radio 20 s, one wintime.
 Strong = gain_b3 0x2b; "sync" = windows with hsync >= 50.
 MEASURED f30ab_1 (BAD, locked 5.2/s; arm 20 s / radio 20 s, uptime 62 s at end):
@@ -228,12 +230,12 @@ tools/swap_daemon.sh --std fix28; logger with FIXV=fix28.
 Cause (ARGUED, from the probe costs in notes/m7-speed-1208.md): pair masks went to cmd 16, which reads the uncached ring one LDR (50.1 cyc) per sample, for the demod AND the 4096-sample/slot click pre-check. Live today: 0x0c 7.82 pic/s (+11 ms header-to-end), 0x03 5.98 pic/s, ANT2 (cmd 18 LDM8) ~10 pic/s.
 
 Design:
-- Hook blob m7pick2 (sim/hook_m7pick2/, bin/s2_ap_hook_g3.m7pick2.bin, 11859 B < 0x3000 copied by the bring-up; m7pick was 9967 B). NEW cmd 20 CMD_FM_DEMOD_PAIR_FAST. a2 bits 0-23 skip_pairs, bits 24-25 read_mode (0 LDR, 1 LDM4, 2 LDM8), bits 26-27 pick_mode, bits 28-31 must be 0 (else reply status 0xdead0002 len 0). An old blob answers 0xdead0001 len 0. Both are refused by the daemon as "short" -> pairs fall back to cmd 16.
+- Hook blob m7pick2 (sim/hook_m7pick2/, bin/s2_ap_hook_g3.m7pick2.bin, (private working log) 11859 B < 0x3000 copied by the bring-up; m7pick was 9967 B). NEW cmd 20 CMD_FM_DEMOD_PAIR_FAST. a2 bits 0-23 skip_pairs, bits 24-25 read_mode (0 LDR, 1 LDM4, 2 LDM8), bits 26-27 pick_mode, bits 28-31 must be 0 (else reply status 0xdead0002 len 0). An old blob answers 0xdead0001 len 0. Both are refused by the daemon as "short" -> pairs fall back to cmd 16.
 - Reply = cmd-16 pairpick layout + 20-B trailer {0x50374658 'XF7P', read_mode_used | hold<<8 | bit31 no-DWT, cyc_demod, cyc_usb, cyc_pre (pf_decide only)}.
 - cmd 16 and cmd 20 share ONE body (run_fm_demod_pp, fast=0 is the old cmd 16: pick bits 24-25, per-sample reads, no trailer); a separate copy made the blob 12895 B (> 0x3000). cmd 18 (single masks) untouched. g_stream_buf now aligned(32) (.bss).
 - Reader (sim/hook_m7pick2/s2_pairfast.h): stride 1 (0x0c) = existing fmd_run_fast LDM8. Stride 2 (0x03 hold) = 8 pairs per 2 x LDM8, the 4 wanted words picked IN REGISTER (OFF = 2*(idx&1)+slot, 4 compile-time variants). Chosen over scratch-then-pick: same bursts, scratch only adds stores + reloads. Mode 1 on stride 2 runs per-sample and reports 0 (LDM4 x4 = 286 cyc > 4 LDR = 200).
 - Pre-check pf_decide = pp_decide with the fast runner; click count reads tmp as 32-bit words (.bss uncached: ~100k -> ~25k cyc per slot, ARGUED).
-- Daemon fix31 (sim/s2_sdr_daemon_fix31.c, bin/s2_sdr_daemon.fix31): pairs ask cmd 20 when g_m7 >= 0 && g_pf; a2 = skip | g_m7<<24 | pick<<26. Any cmd-20 failure -> pf_fall_back (loud stderr, g_pf = 0, pairs use fix30's exact cmd-16 words; single masks keep cmd 18). analog.cmd `set-pf on|off`; status line `pf=on|off|off-FALLBACK pf_n pf_demod_cyc_avg pf_pre_cyc_avg pf_usb_cyc_avg pf_mode_used` + `pf_fallback_reason=`. `m7-failtest` also hits a cmd-20 reply if that comes next.
+- Daemon fix31 (sim/s2_sdr_daemon_fix31.c, bin/s2_sdr_daemon.fix31 (private working log)): pairs ask cmd 20 when g_m7 >= 0 && g_pf; a2 = skip | g_m7<<24 | pick<<26. Any cmd-20 failure -> pf_fall_back (loud stderr, g_pf = 0, pairs use fix30's exact cmd-16 words; single masks keep cmd 18). analog.cmd `set-pf on|off`; status line `pf=on|off|off-FALLBACK pf_n pf_demod_cyc_avg pf_pre_cyc_avg pf_usb_cyc_avg pf_mode_used` + `pf_fallback_reason=`. `m7-failtest` also hits a cmd-20 reply if that comes next.
 
 Tests (all PASS 12-08):
 - sim/hook_m7pick2/hosttest.c (host, C gather): T1 pf_fmd_run == pp_fmd_run, 80 real ant01/ac captures, 30720 runs (stride/slot/read mode 0-3/start/wrap/chunks/dst misalignment); T2 pf_decide == pp_decide, 8640 decisions (masks 03/0c/04, pick 0-2, wrap segments); T3 synthetic rings sizes 3..15361 hold/no-hold, 13368 checks.
@@ -250,7 +252,7 @@ Before the live run, add these lines (not yet added):
 ```
   fix31*) export ODJI_HOOK=m7pick2; BR=--onradio; echo "hook blob: m7pick2 (fix31 fast pair read)";;
 ```
-- In the bring-up script, copy the existing `m7pick` hook-name block 1:1 as `m7pick2`, pointing at `bin/s2_ap_hook_g3.m7pick2.bin` (11859 B, copy size 0x3000 as m7pick). The block was not found by grep in tools/*.py, so it must be located first.
+- In the bring-up script, copy the existing `m7pick` hook-name block 1:1 as `m7pick2`, pointing at `bin/s2_ap_hook_g3.m7pick2.bin (private working log)` (11859 B, copy size 0x3000 as m7pick). The block was not found by grep in tools/*.py, so it must be located first.
 - Undo: swap fix30 (blob m7pick), or `set-pf off` at runtime.
 
 15-minute live plan (each run: a FRESH swap, 30 s capture, started under 100 s uptime; label each start good/bad from the first 10 s: good = pic/s within 20 % of the run's settled rate and no `*FALLBACK`):

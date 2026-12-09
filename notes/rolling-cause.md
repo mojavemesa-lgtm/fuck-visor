@@ -54,9 +54,9 @@ detect vertical sync from the broad-pulse run (SDRangel: integrates sync length)
 Not done: SDRangel/hacktv/ld-decode source not opened, SlayMedia line_ok and FelipeCris IQ_FLAG_WAIT_ACTIVE not evaluated.
 
 ## 4. Binary
-bin/s2_sdr_daemon.colourfix5 sha256 2d50d2ecd98f81976e3282fde19db5e8837b8cc09a84d786cf9d99e81e4ebbf2 (clang line of decoder-colour-fix.md,
+bin/s2_sdr_daemon.colourfix5 (private working log) sha256 2d50d2ecd98f81976e3282fde19db5e8837b8cc09a84d786cf9d99e81e4ebbf2 (clang line of decoder-colour-fix.md,
 build dir (local data) from sim/s2_sdr_daemon_fix.c + fix5). Not run on the goggles. Revert = do not install; goggles keep colourfix3.
-Backup: bin/SHA256SUMS.bak-20261207c.
+Backup: bin/SHA256SUMS.bak-20261207c. (private working log)
 
 ## NEXT STEPS
 - Run sim/junkrun.sh / cases_fix2.sh (include fix5 headers) and a colour check (sim.c table.sh) on fix5: colour not yet compared. Cooldown 20 and

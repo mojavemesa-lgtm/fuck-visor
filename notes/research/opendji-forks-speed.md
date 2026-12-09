@@ -41,6 +41,6 @@ Beyond OpenDJI: no links to external RCGroups/Discord threads in the PRs/issues 
 2. Try 8 ms window + no sleep in our daemon.
 3. Pull Felipe's strided demod for the 52 ms stage.
 
-Reused/Adapted/New: New (gh API listing, compare); reused the earlier REPORT.md/forks.tsv fork list and the .diff files there as the baseline.
+Reused/Adapted/New: New (gh API listing, compare); reused the earlier REPORT.md (private working log)/forks.tsv fork list and the .diff files there as the baseline.
 Files made:
 Revert: nothing changed except adding files; delete the files above to undo.

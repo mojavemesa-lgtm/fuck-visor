@@ -18,8 +18,8 @@ the daemon on a PC with an aarch64 clang; two small local edits were needed (`-f
   persistent writes to partitions; read them line by line before use.
 
 ## 1. Root + ADB (once per boot)
-See `notes/root-on-1600.md`: tinkerglass (https://github.com/tinkerglass-org/tinkerglass) / toolya
-(https://github.com/grom-labs/toolya) switch ADB on with DUML command id 100. `adb shell id` must say uid=0.
+ADB access comes from the public tools tinkerglass (https://github.com/tinkerglass-org/tinkerglass) / toolya
+(https://github.com/grom-labs/toolya); follow their READMEs. `adb shell id` must say uid=0.
 
 ## 2. Back up calibration (read-only, strongly advised)
 The stock radio agent restart in step 4 re-flushes `cali` / `cali_raw1` (OpenDJI PR #5 measured drift). Copy them first:
@@ -38,9 +38,7 @@ Push `die_probe` BEFORE the real bring-up, otherwise the die is left in BootROM 
 
 ## 4. Bring-up (about 30-60 s; the goggles' digital link is DOWN from here until you restore)
 `python3 sdr/s2_ap_bringup.py`. What it does (all RAM/USB, nothing flashed): stops `dji.sdrs_agent_service`, pulses gpio0
-to reset the Sparrow2 die into BootROM (2ca3:0040), sends the die's own signed `bootarea.img` (`brload`) to reach its Little
-Kernel (18d1:d00d), stages the 12 stock images, loads OpenDJI's ITCM hook at 0x51000, patches the L1C image in RAM to widen
-the allowed window to 5470.5-5969.5 MHz ("Band 4"), boots the AP, waits for USB3 2ca3:1020, restarts the stock agent.
+to bring the Sparrow2 die up through OpenDJI's documented sequence (details in the OpenDJI README), loads OpenDJI's ITCM hook at 0x51000, widens the allowed window to 5470.5-5969.5 MHz ("Band 4"), boots the AP, waits for USB3 2ca3:1020, restarts the stock agent.
 Good log: `captures/bringup.log` (ends with hooked AP enumerated at 5000 Mbps and a PONG). The script labels the target
 "fw 01.00.1400" - cosmetic. If it fails mid-way, power-cycle the goggles (V state is gone) and retry at most once.
 The LK byte patch at 0x6110bcc9 is written blind; it worked on 1600 on our unit.
@@ -52,12 +50,10 @@ adb shell /data/local/tmp/s2_usb3_ctl ping            # expect PONG
 adb shell 'nohup /data/local/tmp/s2_sdr_daemon --daemon >/data/local/tmp/odji/sdr-daemon.log 2>&1 </dev/null &'
 adb shell 'echo "set-mode analog band D ch 7 freq 5584" >> /data/local/tmp/odji/analog.cmd'
 ```
-**Current standard build (private sync 4, 2026-12-08):** apply `decoder/colour-fix.patch` AND `decoder/onradio-hook.patch` to OpenDJI,
-build the daemon and the hook as in `decoder/README.md`, push the daemon as `/data/local/tmp/s2_sdr_daemon.fix14`, then run
-`OPENDJI=/path/to/OpenDJI tools/swap_daemon.sh` with no arguments. That swaps the daemon, runs the bring-up with the on-radio hook
-(`--onradio`), tunes D7 5584 and sends `set-demod radio`, `set-presend 1`, `set-sleep 0`, `set-window 30`, `set-workers 2`, `set-gate 0`, then `set-antenna N` with N = the antenna diversity picked.
-Expect about 20 canvas updates/s with colour bars on air (measured once; about half of them locked in the later tests, `analog.status`
-`demod_radio_locked/demod_radio_frames`). If it drops to about 2/s, run the script again (restart, not a fix).
+**Current standard (2026-12-09): fix32.** Build the daemon from `sim/s2_sdr_daemon_fix32.c` (with `sim/fm_cvbs_demod_fix32.*`), push it as `/data/local/tmp/s2_sdr_daemon.fix32`, then run `OPENDJI=/path/to/OpenDJI tools/swap_daemon.sh --std fix32`. That swaps the daemon, runs the bring-up with the on-radio hook (settle-gap variant), applies the L1C2 mute-lock writes (default; opt out with `ODJI_L1C2=read|off`), uses antenna mask 0x04, tunes D7 5584 and sets the demod options. Result: about 17.8 locked windows/s, no empty windows, no capture stall in a 40 min run (longest clean run 47 min).
+
+**Older option (fix14, 2026-12-08):** apply `decoder/colour-fix.patch` AND `decoder/onradio-hook.patch` to OpenDJI, build as in `decoder/README.md`, push the daemon as `/data/local/tmp/s2_sdr_daemon.fix14`, then run `OPENDJI=/path/to/OpenDJI tools/swap_daemon.sh` with no arguments (no arguments = fix14). That swaps the daemon, runs the bring-up with the on-radio hook (`--onradio`), tunes D7 5584 and sends `set-demod radio`, `set-presend 1`, `set-sleep 0`, `set-window 30`, `set-workers 2`, `set-gate 0`, then `set-antenna N` with N = the antenna diversity picked.
+With fix14 expect about 20 canvas updates/s with colour bars on air (measured once; about half of them locked in the later tests, `analog.status` `demod_radio_locked/demod_radio_frames`). If it drops to about 2/s, run the script again (the capture stall, since fixed by the settle-gap add-on, see below).
 With the earlier fix 11 settings it was about 9.7-12/s with 87-89 % of radio frames locked;
 the daemon falls back to raw I/Q by itself (`demod=raw-FALLBACK`). The hook lives in RAM only: a power cycle undoes it. After every
 `pkill s2_sdr_daemon` the bring-up must run again. Optional: `gate-scan 4000` (experimental patch) writes the receiver's listen
@@ -103,5 +99,5 @@ then power-cycle the goggles (the hooked AP stays hooked until reset). Remove pu
 
 ## Known limits found 2026-12-08
 - Since 2026-12-09 the L1C2 mute-lock (default in `tools/swap_daemon.sh`) removes this. Without it, expect about a third of every 507 ms radio cycle to be empty on antennas 2 and 3 (the "dead third"; 0 and 1 untested); use ANT2 (set-antenna 1), the best single chain.
-- Expect the capture to freeze after a few minutes (RX DMA write pointer 0x5002005c goes to 0). Redo the bring-up (step 4) and restart the daemon; nothing inside the daemon has cured it so far.
+- Expect the capture to freeze after a few minutes (RX DMA write pointer 0x5002005c goes to 0). Redo the bring-up (step 4) and restart the daemon. **Update 2026-12-09:** with the settle-gap add-on (`notes/stall-fix-settlegap.md`, default in `tools/swap_daemon.sh`) the freeze did not recur in 40 and 47 min runs; redo the bring-up only if it still happens.
 - Details, what was tried and what is still untested: the "Findings 2026-12-08" section of the README.
