@@ -1,0 +1,39 @@
+--- a/sim/hook_m7pick/hook_m7pick.c
++++ b/sim/hook_m7pick/hook_m7pick.c
+@@ -535,6 +535,8 @@
+ 
+ /* ant4 (2026-12-08): DUMP_CTL as read back at the END of the last capture, still enabled (before the freeze write) */
+ static volatile uint32_t g_rb_ctl;
++/* stallrc-1208 gap variant: tick count at the last capture freeze (DUMP_CTL = 0, +0x38 = 1) */
++static volatile uint32_t g_freeze_tick;
+ 
+ static uint32_t run_iq_capture_once(uint32_t cfg, uint32_t len, uint32_t ant_mask, uint32_t sf_count,
+                                     uint32_t timeout_ms, uint32_t *out_st)
+@@ -549,9 +551,19 @@
+ 
+     uint32_t tap = ((cfg & 0x00020000u) == 0u) ? 1u : 0u;
+ 
++    /* stallrc-1208 TEST (gap variant): the stop latch may only be released after DUMP_CTL = 0 has been in force
++     * across at least one whole 1 ms tick (tick count >= freeze tick + 2), the same minimum the streaming path's
++     * VTASK_DELAY(2) gives. Waits only when the last freeze is < 2 ticks old (arm right after an EMPTY window or a
++     * gate probe) or when DUMP_CTL was found enabled; picture windows (freeze ~37 ms earlier) do not wait.
++     * See research/stall-rootcause-review-1208.md. */
++    uint32_t ctl_was_on = REG32(L1C_RXDFE_DUMP_CTL + 0x00u);
+     REG32(L1C_RXDFE_DUMP_CTL + 0x00u) = 0u;
+     REG32(base + 0x38u) = 1u;
+     __asm__ volatile("dsb sy\n\tisb sy\n\t" ::: "memory");
++    {
++        uint32_t d = ctl_was_on ? 0u : (XTASK_GET_TICK() - g_freeze_tick);
++        if (d < 2u) VTASK_DELAY(2u - d);
++    }
+     REG32(base + 0x38u) = 0u;
+ 
+     REG32(base + 0x20u) = 0x55aau;
+@@ -605,6 +617,7 @@
+     REG32(L1C_RXDFE_DUMP_CTL + 0x00u) = 0u;
+     REG32(base + 0x38u) = 1u;
+     __asm__ volatile("dsb sy\n\tisb sy\n\t" ::: "memory");
++    g_freeze_tick = XTASK_GET_TICK();   /* stallrc-1208 gap variant: when DUMP_CTL went 0 */
+ 
+     uint32_t st_frozen = REG32(base + 0x5cu);
+     if (st_frozen >= IQ_DUMP_DST && st_frozen < IQ_DUMP_DST + len) {

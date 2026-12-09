@@ -36,7 +36,10 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
   about 12. Measured on one unit with colour bars; read it as a good hint, not a guarantee.
 - **Dead third removed:** the stock radio firmware runs a 507 ms cycle and used to hear almost nothing for about a
   third of it. Five writes at bring-up (the L1C2 mute-lock, idea from AnalG3N) hold the radio in its listening state,
-  and the dead third is gone. In a 15-minute soak there were no stalls and no extra heat.
+  and the dead third is gone, with no extra heat.
+- **Stalls fixed:** the radio's capture used to stop every 2 to 4 minutes. The likely cause, a timing race when arming the
+  next capture, is fixed by the "settle gap" add-on, which waits up to 2 ms there. Result: 0 stalls in a 40-minute run (8 in 20 minutes
+  without it), then one bring-up ran 47 minutes clean. Details: `notes/stall-fix-settlegap.md`.
 - **Decoder fixes:** OpenDJI's colour killer now compares the colour burst to measured noise instead of a fixed
   threshold, so real-world signals keep their colour. Plus interlace relock, vertical-interval blanking, capture-gap
   handling, FM demodulation on the radio chip itself, two worker threads, and a click despiker.
@@ -48,9 +51,6 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
 
 - **Slow-lock start:** in about 1 of 5 bring-ups with the mute-lock the radio comes up slow (about 7 locked frames
   per second); bringing it up again fixes it. Cause unknown.
-- **Stalls:** before the mute-lock, the radio's capture stopped after about 2 to 4 minutes and only a full bring-up
-  (about 45 s) cured it. With the mute-lock a 15-minute soak had no stalls, but longer runs are not proven yet, so
-  `tools/stall_logger.sh` still restarts it automatically (a bandaid, not a fix).
 - **Picture blemishes:** a few junk lines at the top, and a colour moire when the test transmitter adds audio at the
   level a real camera transmitter uses. The cause of the moire is not proven.
 - **Not yet shown inside the goggles' own screen** in normal use; the picture is viewed on a PC for now.
@@ -63,9 +63,9 @@ Full findings, numbers and what was tried: [`notes/history.md`](notes/history.md
 | Part | Source | Notes |
 |---|---|---|
 | Receiver daemon **fix32** | `sim/s2_sdr_daemon_fix32.c`, `sim/fm_cvbs_demod_fix32.[ch]`, `sim/build32.sh` | fix30 plus the click despiker (`set-despike on\|off\|status`, on by default) |
-| Radio add-on **m7pick** | `sim/hook_m7pick/` | fast read, fixed antenna 2 (`set-amask 0x04`), `set-m7 2` |
+| Radio add-on **m7pick + settle gap** | `sim/hook_m7pick/` + `sim/patches/03-m7pick-settle-gap-stall-fix.patch` | stall fix; fast read, fixed antenna 2 (`set-amask 0x04`), `set-m7 2` |
 | L1C2 mute-lock | `tools/swap_daemon.sh`, `sim/patches/04-ap-bringup-l1c2-mutelock.patch` | default; `ODJI_L1C2=read` only checks. Writes only if the five words match stock 01.00.1600 |
-| Stall logger | `tools/stall_logger.sh` | restarts the daemon on a stall (bandaid) |
+| Stall logger | `tools/stall_logger.sh` | logs every stall and restart; restarts on a slow start (bandaid for the slow-lock start) |
 
 Built binaries are not stored here; build them with the scripts. Checked sha256 of the fix32 daemon built from this source:
 
@@ -112,8 +112,8 @@ You can brick or damage your goggles; everything here is at your own risk. A pow
 
 Most important first:
 
-1. Prove the mute-lock over long runs and on other units, and find why 1 bring-up in 5 comes up slow.
-2. If stalls come back, fix them at the root, ideally a fast restart on the goggles themselves instead of a full bring-up.
+1. Find why about 1 bring-up in 5 comes up slow, and confirm the mute-lock and stall fix on other units.
+2. Run hours-long soaks to make sure no late stall remains.
 3. Try a real analog FPV camera and transmitter and measure sensitivity.
 4. Show the picture on the goggles' own screen (OpenDJI's `mod_sdr_view.so`) or stream it to tinkerglass.
 5. Clean up the picture: junk rows at the top, the start-up disturbance in each capture window (fix 6 only hides it),
