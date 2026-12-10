@@ -25,3 +25,8 @@ Added 2026-12-09 (copied from the working log; leads and analyses of AnalG3N, an
 - `analg3n-postfilter-sim-1209.md`, `analg3n-tbc-sim-1209.md` - our recorded-capture simulations of its filters.
 - `web-1600-clues-1209.md`, `other-repos-1600-clues-1209.md` - ideas from other repos for firmware 1600.
 - `dead-third-filings.md` - public radio-certification paperwork: the goggles do not transmit in the dead third.
+- `usb-channel-1210.md` - what USB links the goggles offer beside adb (serial ACM, RNDIS, bulk endpoints), measured throughput and cost.
+- `fast-stream-link-1210.md` - the options for a fast goggles-to-PC picture path over USB (ACM, adb, RNDIS) and their limits.
+- `fast-stream-encode-1210.md` - how to encode the picture on the goggles cheaply (SoC, hardware encoders, NEON JPEG, raw sizes).
+- `raw-stream-1210.md` - raw YUV picture records over the serial link: measurements, quality, CPU cost.
+- `analg3n-whole-live-1210.md` - running the whole AnalG3N stack on the goggles: A/B against our decoder, colour fix, flywheel, standard v2.6.

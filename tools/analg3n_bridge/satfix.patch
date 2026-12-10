@@ -1,0 +1,11 @@
+--- ../srcfix2/fm_cvbs_demod.c	2026-12-10 04:05:40.085665253 -0800
++++ fm_cvbs_demod.c	2026-12-10 04:39:40.453999963 -0800
+@@ -3192,7 +3192,7 @@
+         }
+     }
+     const float  cb_mid_off   = 6.55f * us_to_s;
+-    const float  c_gain       = (d->video_mode == CVBS_VMODE_QUALITY ? 2.15f : 2.35f) * chroma_sat * (is_pal ? acc_mul : 1.0f);
++    const float  c_gain       = (d->video_mode == CVBS_VMODE_QUALITY ? 2.15f : 2.35f) * chroma_sat * acc_mul;
+     const float  c_scale      = 0.5f * c_gain * inv_video_span;
+     const float  y_scale      = 255.0f * inv_video_span;
+     if (seg_color_ok && fs < 12000000.0f && fs >= 9000000.0f) tbc_init_sinc12();

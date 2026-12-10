@@ -11,7 +11,9 @@ try:
 except ImportError:
     lz4block = None
 import numpy as np
+import cv2
 import pygame
+import yuv_rec
 
 CANVAS = '/data/local/tmp/odji/sdr-canvas.bin'
 DAEMON = '/data/local/tmp/s2_sdr_daemon'
@@ -19,6 +21,20 @@ TX = '/data/local/tmp/odji_canvas_tx'  # optional goggles-side sender (tools/can
 _v = np.arange(65536, dtype=np.uint32)  # RGB565 -> 0xFFRRGGBB (low bits replicated so white stays white)
 _r, _g, _b = (_v >> 11) & 31, (_v >> 5) & 63, _v & 31
 LUT565 = (0xFF000000 | (((_r << 3) | (_r >> 2)) << 16) | (((_g << 2) | (_g >> 4)) << 8) | ((_b << 3) | (_b >> 2))).astype('<u4')
+def pic_to_argb(magic, payload, w, h, rec_head=None):
+    """Picture record payload -> w*h u32 0xAARRGGBB (LE bytes B,G,R,A). 'CTX1' = LZ4 block of RGB565, 'CTJ1' = JPEG (decoded with OpenCV)."""
+    if magic == 0x31585443:
+        return LUT565[np.frombuffer(lz4block.decompress(payload, uncompressed_size=w * h * 2), '<u2')].tobytes()
+    if magic == 0x314a5443:
+        im = cv2.imdecode(np.frombuffer(payload, np.uint8), cv2.IMREAD_COLOR)  # BGR, uint8
+        if im is None or im.shape[0] != h or im.shape[1] != w:
+            raise OSError('bad JPEG in picture record')
+        return cv2.cvtColor(im, cv2.COLOR_BGR2BGRA).tobytes()
+    if magic == yuv_rec.M_CTY:  # raw YUV (odji_canvas_tx -y): needs the 84-byte record head for the chroma factors
+        cx, cy = yuv_rec.chroma_factors(rec_head)
+        return cv2.cvtColor(yuv_rec.yuv_to_bgr(payload, w, h, cx, cy), cv2.COLOR_BGR2BGRA).tobytes()
+    raise OSError('bad record magic 0x%08x' % magic)
+LATEST = '/dev/shm/goggles_latest.rec'  # written by tools/goggles_stream.py
 SNAPS = os.path.expanduser('~/odji_live_snaps')
 KNOWN = {}  # sha256 prefix -> name, filled from the BIN_DIR folder
 
@@ -37,6 +53,11 @@ def load_known():
         p = os.path.join(d, f)
         if os.path.isfile(p):
             KNOWN[hashlib.sha256(open(p, 'rb').read()).hexdigest()[:12]] = f.replace('s2_sdr_daemon.', '')
+    sd = os.path.join(d, 'standards')  # frozen standards (bin/standards/v2.6/s2_sdr_daemon -> label 'v2.6'); win over loose copies
+    for v in sorted(os.listdir(sd)) if os.path.isdir(sd) else []:
+        p = os.path.join(sd, v, 's2_sdr_daemon')
+        if os.path.isfile(p):
+            KNOWN[hashlib.sha256(open(p, 'rb').read()).hexdigest()[:12]] = v
 
 
 def which_build():
@@ -56,6 +77,7 @@ class Frames:
     def __init__(self):
         self.lock = threading.Lock()
         self.data, self.n, self.connected = None, 0, False
+        self.new = threading.Event()  # set on every new picture: the window draws it at once instead of on a fixed 60 Hz beat
         threading.Thread(target=self.run, daemon=True).start()
 
     def get(self):
@@ -83,15 +105,40 @@ class Frames:
             r = rd(84)
             magic, seq, w, h = struct.unpack_from('<4I', r, 0)
             clen = struct.unpack_from("<I", r, 80)[0]
-            if magic != 0x31585443 or w * h > 1280 * 720 or clen > w * h * 2 + 4096:
+            if magic not in (0x31585443, 0x314a5443, yuv_rec.M_CTY) or w * h > 1280 * 720 or clen > w * h * 2 + 4096:
                 raise OSError('bad record')
-            raw = lz4block.decompress(rd(clen), uncompressed_size=w * h * 2)
-            argb = LUT565[np.frombuffer(raw, '<u2')]
-            b = r[16:80] + argb.tobytes()
+            b = r[16:80] + pic_to_argb(magic, rd(clen), w, h, r)
             with self.lock:
-                self.data, self.n, self.connected = b, self.n + 1, True
+                self.data, self.n, self.connected = b, self.n + 1, True; self.new.set()
+
+    def run_shm(self):
+        """Default: show what the always-on service `goggles-stream` (tools/goggles_stream.py) keeps in LATEST
+        (one CTX1 record, replaced atomically). No adb here, so the window can be opened/closed freely.
+        Set LIVE_VIEW_DIRECT=1 to open the old own adb stream instead (do not run both at once)."""
+        last = None
+        while True:
+            try:
+                st = os.stat(LATEST)
+                if st.st_mtime_ns != last:
+                    last = st.st_mtime_ns
+                    with open(LATEST, 'rb') as f:
+                        r = f.read()
+                    magic, seq, w, h = struct.unpack_from('<4I', r, 0)
+                    clen = struct.unpack_from('<I', r, 80)[0]
+                    if magic not in (0x31585443, 0x314a5443, yuv_rec.M_CTY) or len(r) != 84 + clen or w * h > 1280 * 720:
+                        raise OSError('bad record in ' + LATEST)
+                    b = r[16:80] + pic_to_argb(magic, r[84:], w, h, r)
+                    with self.lock:
+                        self.data, self.n, self.connected = b, self.n + 1, True; self.new.set()
+                    continue
+            except FileNotFoundError:
+                with self.lock:
+                    self.connected = False
+            time.sleep(0.002)  # stat poll of LATEST; was 8 ms, which added up to 8 ms delay and doubled-up arrivals
 
     def run(self):
+        if not os.environ.get('LIVE_VIEW_DIRECT'):
+            return self.run_shm()
         while True:
             p = None
             try:
@@ -118,7 +165,7 @@ class Frames:
                             w, h = struct.unpack_from('<2I', b, 4)
                             if len(b) >= 64 + w * h * 4:
                                 with self.lock:
-                                    self.data, self.n, self.connected = b, self.n + 1, True
+                                    self.data, self.n, self.connected = b, self.n + 1, True; self.new.set()
             except (OSError, EOFError, zlib.error, getattr(lz4block, 'LZ4BlockError', OSError)):  # GUARD: adb died or a cut/garbled gzip member (cable pulled mid-frame): reconnect in 1 s, 2026-12-07
                 pass
             finally:
@@ -194,7 +241,7 @@ def main():
                 dec_seq0, dec_t0 = last_seq, last_seq_t
             fps, frames, fps_t = frames / (now - fps_t), 0, now
             if os.environ.get('LIVE_VIEW_LOG'):  # test aid: print fps each second
-                print('fps %.1f' % fps, flush=True)
+                print("fps %.1f dec %.1f" % (fps, dec_fps), flush=True)
         W, H = scr.get_size()
         scr.fill((0, 0, 0))
         if surf is not None:
@@ -205,7 +252,10 @@ def main():
             scr.blit(scaled, ((W - pw) // 2, 0))
         scr.blit(font.render(info + '   [S] snapshot  [F] fullscreen  [Q] quit', True, (230, 230, 230)), (8, H - 26))
         pygame.display.flip()
-        clock.tick(60)
+        # Wake the moment a picture arrives (or after 1/60 s for keys/resizes). The old fixed clock.tick(60) beat
+        # lost the first of two pictures landing in one 16.7 ms slot: shown ran ~5/s under decoder (2026-12-10)
+        frames_src.new.wait(1 / 60)
+        frames_src.new.clear()
 
 
 if __name__ == '__main__':

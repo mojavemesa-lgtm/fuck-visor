@@ -4,7 +4,7 @@ A free, open-source way to receive **analog 5.8 GHz FPV video** with the radio c
 DJI Goggles 3 (the "Sparrow2" RF chip), as an alternative to the paid, closed "Visor Analog" plugin.
 
 **Status: working research prototype, not a finished product.** Clean full-colour test bars are received and decoded
-on one pair of goggles. No real FPV camera has been tried yet.
+on one pair of goggles; newest standard v2.6 (2026-12-10) shows them at about 58 pictures/s and streams the picture to a PC window. No real FPV camera has been tried yet.
 
 ## Credits
 
@@ -12,7 +12,7 @@ This project stands on other people's open-source work. Thank you:
 
 - **[OpenDJI](https://github.com/LAP87/OpenDJI)** by LAP87 (MIT): the receiver this is built on. Its radio add-on,
   receiver daemon and FM video decoder are the base of everything in `decoder/` and `sim/`.
-- **[AnalG3N](https://codeberg.org/yi5/AnalG3N)** by yi5 (MIT): the FM click despiker and the L1C2 mute-lock bring-up words.
+- **[AnalG3N](https://codeberg.org/yi5/AnalG3N)** by yi5 (MIT for older files, GPL-3.0-or-later for v9.1): the FM click despiker, the L1C2 mute-lock bring-up words, and (standard v2.6) its whole goggles-side decoder stack with our patches on top.
 - **[SlayMedia's OpenDJI fork](https://github.com/SlayMedia/OpenDJI)** (MIT): the idea of FM demodulation on the radio chip itself (rewritten here).
 - **[triversity](https://github.com/Twotoz/triversity)** by Twotoz (GPL-3.0-only): two-antenna combining maths, used in a parked experiment.
 - **[esp-sdr-zephyr](https://github.com/cyber-murmel/esp-sdr-zephyr)** by cyber-murmel (GPL-3.0): the base of the ESP32-S3 test transmitter.
@@ -33,7 +33,9 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
 
 - **Picture:** standard NTSC colour bars from a home-made 5.8 GHz test transmitter are received, locked and shown in
   correct colour (decoder reports "NTSC CLR").
-- **Speed (newest standard is v2.4; speed unchanged since v2.1):** about 34.6 video fields per second (15-minute run, clean, average 34.2) with the
+- **Newest standard v2.6 (2026-12-10):** the AnalG3N decoder stack (GPL-3.0-or-later, credited) with our colour, saturation and field-flywheel patches: bar end stable in 99.9 % of commits (57-59 % before), 58.1 pictures/s, daemon CPU 1.20 cores, colour on. One unit, colour bars. Details and rebuild recipe: `STANDARDS.md`, `bin/standards/v2.6/README.md`, `notes/research/analg3n-whole-live-1210.md`.
+- **Live view on a PC (2026-12-10):** the goggles send the decoded picture over their USB serial port (ACM, default) as raw YUV records, about 52 pictures/s to the PC window (`tools/live_view.py`, `tools/goggles_stream.py`, sender `tools/canvas_tx/`), 14.9 MB/s on the link, 0 bad records in the 60 s test; `GOGGLES_RAW=0` gives JPEG 4/s, `STREAM_LINK=adb` the old route. `tools/goggles_snap` saves a lossless PNG. Notes: `notes/research/raw-stream-1210.md`, `usb-channel-1210.md`, `fast-stream-link-1210.md`, `fast-stream-encode-1210.md`.
+- **Speed of our own decoder line (standards v2.1 to v2.5; speed unchanged since v2.1):** about 34.6 video fields per second (15-minute run, clean, average 34.2) with the
   "continuous ring" add-on (the radio keeps its capture ring armed and the next field is read straight away) and daemon fix35,
   see `STANDARDS.md`. One unit, colour bars; read it as a good hint, not a guarantee. The older v1 (overlap, daemon fix33b)
   gave about 25.
@@ -176,9 +178,10 @@ Most important first:
 decoder/     patches for OpenDJI's decoder, daemon and radio add-on (colour-fix.patch = fixes 1-14)
 sim/         offline simulator, daemon versions fix6-14, 26, 28, 30-35, radio add-ons (hook_*),
              host tests, replay of real radio captures, patches/
-tools/       PC-side scripts: live viewer, picture sender, stall logger, swap_daemon.sh, live tests
+tools/       PC-side scripts: live viewer, goggles stream + picture sender (canvas_tx/), AnalG3N bridge, stall logger, swap_daemon.sh, live tests
 transmitter/ ESP32-S3 colour-bar test transmitter firmware
-STANDARDS.md the numbered setups v1, v2, v2.1 (what is on the goggles, how to load each)
+STANDARDS.md the numbered setups v1 to v2.6 (what is on the goggles, how to load each)
+bin/standards/ text only: README, hashes, patches and licence copies per standard (no binaries)
 notes/       findings per topic; notes/history.md = the dated lab diary
 notes/research/  unverified leads from other projects, papers and patents
 captures/    pictures, bring-up log, SHA-256 sums of the radio images (DJI's images are not included)
@@ -186,8 +189,8 @@ captures/    pictures, bring-up log, SHA-256 sums of the radio images (DJI's ima
 
 ## Licence
 
-GPL-3.0-or-later for the repository as a whole (`LICENSE`). Borrowed code keeps its own notice: OpenDJI and AnalG3N
-are MIT (OpenDJI's licence text is in `sim/hook_ant4/LICENSE.OpenDJI`); the three triversity-derived files are
+GPL-3.0-or-later for the repository as a whole (`LICENSE`). Borrowed code keeps its own notice: OpenDJI is
+MIT, AnalG3N v9.1 is GPL-3.0-or-later (older AnalG3N files MIT) (OpenDJI's licence text is in `sim/hook_ant4/LICENSE.OpenDJI`); the three triversity-derived files are
 GPL-3.0-only. Details in [`CREDITS.md`](CREDITS.md).
 
 Not affiliated with DJI or the Visor project. DJI is a trademark of its owner. No encryption keys or DJI firmware files

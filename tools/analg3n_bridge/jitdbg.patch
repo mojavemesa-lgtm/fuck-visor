@@ -1,0 +1,77 @@
+--- fm_cvbs_demod.c.base	2026-12-10 04:49:23.759899339 -0800
++++ fm_cvbs_demod.c	2026-12-10 04:53:43.938334012 -0800
+@@ -1657,6 +1657,7 @@
+     int    has_vs;
+     int    has_orig;
+     int    vs_orig;
++    int    vs_len;
+     int    vs_parity;
+     float  min_dark_sum;
+     int    dark_orig;
+@@ -3703,6 +3704,7 @@
+     tbc_quality_postprocess_band(d, active_h, 0, active_h, 0, active_h);
+ }
+ 
++uint32_t g_jit[16], g_jit2[16], g_jit3[8];
+ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t count)
+ {
+     if (!d || !bb || count < 32768u) return 0;
+@@ -3970,6 +3972,7 @@
+         sg->has_vs   = 0;
+         sg->has_orig = 0;
+         sg->vs_orig  = 0;
++        sg->vs_len   = 0;
+ 
+         /* Fast stride-16/8 LM1881 broad-pulse duty scan stored in sg->duty[] (reused in render!).
+          * Uses strict sync-tip threshold (p2 + 0.14*span) so 0 IRE black active video NEVER fools V-sync! */
+@@ -4030,6 +4033,7 @@
+             sg->vs_sum    = best_vsum;
+             sg->vs_cent   = best_vcent;
+             sg->has_vs    = 1;
++            sg->vs_len    = best_vlen;
+             sg->has_orig  = 1;
+             sg->vs_orig   = (orig_f >= 0.0f) ? (int)(orig_f + 0.5f) : (int)(orig_f - 0.5f);
+             sg->vs_parity = meas_par;
+@@ -4205,6 +4209,18 @@
+                                 (float *)0, (float *)0, (double *)0, (double *)0, 12, (int *)0, 0);
+     }
+ 
++    { /* JITTER DEBUG (temporary): per-decode values for the daemon log */
++        int pp = (primary_s >= 0) ? primary_s : 0;
++        uint32_t nw = 0, fw = 999, lw = 0;
++        for (int y = 0; y < active_h; y++) if (row_written[y]) { nw++; if ((uint32_t)y < fw) fw = (uint32_t)y; lw = (uint32_t)y; }
++        g_jit[0] = 1; g_jit[1] = (uint32_t)n_vsegs; g_jit[2] = (uint32_t)primary_s; g_jit[3] = (uint32_t)segs[pp].n_lines;
++        g_jit[4] = (uint32_t)segs[pp].has_vs; g_jit[5] = (uint32_t)segs[pp].vs_len; g_jit[6] = (uint32_t)(int)(segs[pp].vs_cent * 100.0f);
++        g_jit[7] = (uint32_t)(segs[pp].vs_orig + 1000); g_jit[8] = (uint32_t)(segs[pp].L_exact * 1000.0); g_jit[9] = nw; g_jit[10] = fw; g_jit[11] = lw;
++        g_jit[12] = (uint32_t)count; g_jit[13] = (uint32_t)segs[pp].t0; g_jit[14] = (uint32_t)(segs[pp].vs_parity + 1); g_jit[15] = (uint32_t)total_locked;
++        { int nr = 0; for (int q = 0; q < 8; q++) g_jit3[q] = 0; /* runs of lines with duty > 0.30 in the primary segment: start line, length (up to 4 runs) */
++          for (int m = 0; m < segs[pp].n_lines && nr < 4; m++) if (segs[pp].duty[m] > 0.30f) { int j = m; while (j < segs[pp].n_lines && segs[pp].duty[j] > 0.30f) j++; g_jit3[nr*2] = (uint32_t)m + 1u; g_jit3[nr*2+1] = (uint32_t)(j - m); nr++; m = j; } }
++        for (int q = 0; q < 4; q++) { if (q < n_vsegs) { g_jit2[q*4] = (uint32_t)segs[q].n_lines; g_jit2[q*4+1] = (uint32_t)(segs[q].vs_orig + 1000); g_jit2[q*4+2] = (uint32_t)(segs[q].has_orig * 2 + segs[q].has_vs); g_jit2[q*4+3] = (uint32_t)segs[q].t0; } else { for (int r = 0; r < 4; r++) g_jit2[q*4+r] = 0; } }
++    }
+     if (total_locked < 20u) return 0;
+ 
+     /* Fill 1..3-row narrow missing gaps using causal 2D median from [top, left, bottom/top-left];
+--- s2_sdr_daemon.c.base	2026-12-10 04:49:23.761045801 -0800
++++ s2_sdr_daemon.c	2026-12-10 04:53:43.939147826 -0800
+@@ -32,6 +32,7 @@
+ #define NULL ((void *)0)
+ 
+ #include "fm_cvbs_demod.h"
++extern uint32_t g_jit[16], g_jit2[16], g_jit3[8]; /* JITTER DEBUG (temporary) */
+ #include "dvr_mjpeg.h"
+ 
+ /* ---- Linux aarch64 syscall numbers ---- */
+@@ -791,6 +792,13 @@
+                                      u32 dirty_y0, u32 dirty_y1, u32 flags,
+                                      u32 hud_meta)
+ {
++    if (g_jit[0]) { /* JITTER DEBUG (temporary): one log line per commit, seq matches shmstat records */
++        char jb[640]; char *jp = jb; jp = buf_str(jp, "JT "); jp = buf_u64(jp, seq);
++        for (int q = 1; q < 16; q++) { *jp++ = ' '; jp = buf_u64(jp, g_jit[q]); }
++        jp = buf_str(jp, " |"); for (int q = 0; q < 16; q++) { *jp++ = ' '; jp = buf_u64(jp, g_jit2[q]); }
++        jp = buf_str(jp, " R"); for (int q = 0; q < 8; q++) { *jp++ = ' '; jp = buf_u64(jp, g_jit3[q]); }
++        *jp++ = '\n'; sys_write(1, jb, (size_t)(jp - jb)); g_jit[0] = 0;
++    }
+     if (g_shm) {
+         g_shm->magic       = SDR_SHM_MAGIC;
+         g_shm->w           = CANVAS_W;

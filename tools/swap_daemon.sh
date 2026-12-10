@@ -30,7 +30,8 @@ export ODJI_L1C2=${ODJI_L1C2-write}
 # 2026-12-09 STANDARDS: v1, v2, ... come from tools/standards.tsv (see STANDARDS.md). No argument = the newest (last) line; --old = v1.
 #   tools/swap_daemon.sh status  -> prints the version on the goggles (marker file + running daemon md5 vs the table).
 STD_TSV=$(dirname "$0")/standards.tsv; STD_MARK=/data/local/tmp/analog_version
-std_row(){ awk -F'\t' -v v="$1" '!/^#/ && NF>=9 && (v=="" || $1==v) {r=$0} END{print r}' "$STD_TSV"; }
+std_row(){ awk -F'\t' -v v="$1" '!/^#/ && NF>=9 && ((v=="" && $5!="analg3n") || $1==v) {r=$0} END{print r}' "$STD_TSV"; }
+# 2026-12-10: rows with hook label analg3n (v2.6) are not loaded by this script (no arg = newest of OUR rows); restore them with tools/restore_v26.sh
 if [ "$1" = status ] && [ $# -eq 1 ]; then
   M=$(adb shell "cat $STD_MARK 2>/dev/null" | tr -d '\r\n '); P=$(adb shell 'pidof s2_sdr_daemon' | tr -d '\r' | awk '{print $1}')
   if [ -n "$P" ]; then D=$(adb shell "md5sum /proc/$P/exe" | awk '{print $1}'); else D=; fi
@@ -45,6 +46,7 @@ if [ $# -eq 0 ]; then set -- ""; NOARG=1; fi
 if [ -n "$NOARG" ] || echo "$1" | grep -qE '^v[0-9]+(\.[0-9]+)?$'; then
   ROW=$(std_row "$1"); [ -n "$ROW" ] || { echo "ABORT: no such version '$1' in $STD_TSV"; exit 1; }
   IFS='	' read -r STDVER _ SD_D SD_DM SD_HV SD_HF SD_HM _ _ <<<"$ROW"
+  [ "$SD_HV" = analg3n ] && { echo "$STDVER is the AnalG3N stack: use tools/restore_v26.sh (DRYRUN=1 to preview)"; exit 1; }
   SD_ROOT=$(dirname "$0")/..
   [ "$(md5sum "$SD_ROOT/bin/s2_sdr_daemon.$SD_D" 2>/dev/null | cut -c1-32)" = "$SD_DM" ] || { echo "ABORT: $STDVER daemon bin/s2_sdr_daemon.$SD_D md5 is not $SD_DM"; exit 1; }
   [ "$(md5sum "$SD_ROOT/$SD_HF" 2>/dev/null | cut -c1-32)" = "$SD_HM" ] || { echo "ABORT: $STDVER pinned hook $SD_HF md5 is not $SD_HM"; exit 1; }

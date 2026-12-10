@@ -1,3 +1,12 @@
-bin/
+# built binaries are never stored; only the text files under bin/standards/ (README, hashes, patches, licences)
+bin/*
+!bin/standards/
+bin/standards/*/*
+!bin/standards/*/README.md
+!bin/standards/*/MD5SUMS
+!bin/standards/*/stream.src
+!bin/standards/*/src/
+logs/stream/
+__pycache__/
 .build-hooks/
 .build-check/

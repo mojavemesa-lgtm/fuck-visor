@@ -5,3 +5,4 @@ v2.1	2026-12-09	fix35	a0081f31d13dfa77de2f73efa5a771c2	cs	bin/standards/v2.1/s2_
 v2.2	2026-12-09	fix35	a0081f31d13dfa77de2f73efa5a771c2	cs	bin/standards/v2.2/s2_ap_hook_g3.m7pick-cs.bin	d102a89840536cebcaad0af255c4b418	34.6	e684ea8
 v2.3	2026-12-09	fix35	a0081f31d13dfa77de2f73efa5a771c2	cs	bin/standards/v2.3/s2_ap_hook_g3.m7pick-cs.bin	d102a89840536cebcaad0af255c4b418	34.6	c8e173c
 v2.4	2026-12-09	fix35scan	2300e5ae0287e7e65b4a8ad5584d59b5	csscan	bin/standards/v2.4/s2_ap_hook_g3.m7pick-csscan.bin	fbc01c185a7b5cac41d2f4576ab7e796	34.6	5133a0a+696bc41+6dc3213
+v2.6	2026-12-10	analg3n-fly	8f096db1b76d67120e8723220188a621	analg3n	bin/standards/v2.6/s2_ap_hook_g3.bin	617c6271908788483147f63a320475d6	58.1	2b45544

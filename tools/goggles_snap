@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""goggles_snap - lossless picture from the goggles, saved as PNG (for close quality checks; the live stream is JPEG).
+Read only. Runs `odji_canvas_tx -r` on the goggles (one raw canvas, checked that the picture seq did not change while it
+was read; a direct adb pull of 1.8 MB takes ~100 ms = 3 new pictures, so it would always be torn), then converts 0xAARRGGBB -> PNG with OpenCV.
+Usage: goggles_snap --stream [out.png]  save the newest picture of the always-on stream (/dev/shm/goggles_latest.rec: raw YUV 'CTY1' or JPEG 'CTJ1') instead; no adb, shows what the live route delivers.
+       goggles_snap [out.png]    default: ~/free-visor/captures/live_snaps/goggles-<time>-seq<N>.png ; prints the path + header fields."""
+import os, struct, subprocess, sys, time
+import numpy as np, cv2
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import yuv_rec
+LATEST = '/dev/shm/goggles_latest.rec'
+CANVAS = '/data/local/tmp/odji/sdr-canvas.bin'
+SRC = '/data/local/tmp/odji/stream.src'  # marker written by start_analg3n.sh: shm path -> the sender reads AnalG3N shared memory directly (-s); absent -> canvas file
+TX = "/data/local/tmp/odji_canvas_tx"  # our goggles-side sender; -r = one raw canvas with a torn-read check (retries inside)
+
+def grab():
+    out = subprocess.run(['adb', 'exec-out', 'S=$(cat %s 2>/dev/null); exec %s -r ${S:+-s $S}' % (SRC, TX)], capture_output=True, timeout=15, check=True).stdout
+    f = struct.unpack_from('<16I', out, 0)
+    if f[0] != 0x5244534f: raise SystemExit('goggles_snap: bad canvas magic %08x' % f[0])
+    w, h = f[1], f[2]
+    if len(out) != 64 + w * h * 4: raise SystemExit('goggles_snap: short/long file %d != %d' % (len(out), 64 + w * h * 4))
+    return f, w, h, out[64:]
+
+def from_stream():
+    """newest stream record -> (header words, w, h, BGR image); raises SystemExit on a record it cannot decode (no silent fallback)"""
+    r = open(LATEST, 'rb').read()
+    magic, seq, w, h = struct.unpack_from('<4I', r, 0)
+    clen = struct.unpack_from('<I', r, 80)[0]
+    if len(r) != 84 + clen: raise SystemExit('goggles_snap: bad record length %d != %d in %s' % (len(r), 84 + clen, LATEST))
+    f = struct.unpack_from('<16I', r, 16)
+    if magic == yuv_rec.M_CTY:
+        cx, cy = yuv_rec.chroma_factors(r)
+        return f, w, h, yuv_rec.yuv_to_bgr(r[84:], w, h, cx, cy)
+    if magic == 0x314a5443:
+        im = cv2.imdecode(np.frombuffer(r[84:], np.uint8), cv2.IMREAD_COLOR)
+        if im is None: raise SystemExit('goggles_snap: bad JPEG in ' + LATEST)
+        return f, w, h, im
+    raise SystemExit('goggles_snap: --stream supports CTY1 and CTJ1 records only, got magic %08x' % magic)
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] == '--stream':
+        args = args[1:]; f, w, h, im = from_stream()
+    else:
+        f, w, h, px = grab()
+        im = np.frombuffer(px, np.uint8).reshape(h, w, 4)[:, :, :3]  # bytes are B,G,R,A = what OpenCV writes as BGR
+    path = args[0] if args else os.path.expanduser('~/free-visor/captures/live_snaps/goggles-%s-seq%d.png' % (time.strftime('%Y%m%d-%H%M%S'), f[3]))
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    if not cv2.imwrite(path, im): raise SystemExit('goggles_snap: cannot write ' + path)
+    print(path, '%dx%d seq=%d mode=%d freq=%d MHz sig=%d dB ant=%d' % (w, h, f[3], f[4], f[5], struct.unpack('<i', struct.pack('<I', f[6]))[0], f[7]))
+main()

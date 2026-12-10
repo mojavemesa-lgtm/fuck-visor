@@ -1,0 +1,126 @@
+--- srcfix/fm_cvbs_demod.c
++++ srcfix2/fm_cvbs_demod.c
+@@ -1511,6 +1511,9 @@
+  */
+ #define TBC_MAX_EDGES 512
+ #define TBC_MAX_LINES 384
++#ifndef CVBS_BREF_W
++#define CVBS_BREF_W 12   /* burst reference = mean of burst vectors over m-W .. m+W (25 lines = 8 periods of the 3-line pattern) */
++#endif
+ #define TBC_MAX_SEGS  4
+ 
+ /* Fast inline 3-tap outlier-gated despiker directly on signed int8 FM baseband */
+@@ -1868,6 +1871,8 @@
+     const int       *line_for_y;
+     const float     *t_edge, *blank_avg, *b_re, *b_im;
+     const uint8_t   *line_locked, *b_ok;
++    const float     *ref_r, *ref_i;   /* per-line burst reference (unit vector) */
++    const uint8_t   *ref_ok;
+     uint8_t         *row_written;
+     uint32_t         slice_clr[4];
+ } tbc_render_ctx_t;
+@@ -2041,11 +2046,17 @@
+         const float f_act0_rel = f_act0 - (float)w_start;
+ 
+         if (c->seg_color_ok) {
+-            double th_m = wrap_2pi_d((double)m * (double)c->dphi_line);
+-            float cm = (float)fs_cos_d(th_m);
+-            float sm = (float)fs_sin_d(th_m);
+-            float ur = c->uf_unit_r * cm - c->uf_unit_i * sm;
+-            float ui = c->uf_unit_r * sm + c->uf_unit_i * cm;
++            float ur, ui;
++            if (c->ref_ok[m]) {
++                /* per-line reference: local mean of burst vectors (+-CVBS_BREF_W lines), follows the phase ramp and the 3-line saw-tooth */
++                ur = c->ref_r[m]; ui = c->ref_i[m];
++            } else {
++                double th_m = wrap_2pi_d((double)m * (double)c->dphi_line);
++                float cm = (float)fs_cos_d(th_m);
++                float sm = (float)fs_sin_d(th_m);
++                ur = c->uf_unit_r * cm - c->uf_unit_i * sm;
++                ui = c->uf_unit_r * sm + c->uf_unit_i * cm;
++            }
+ 
+             const int pal_vs = is_pal ? (((m & 1) == 0) ? c->pal_even_vsign : -c->pal_even_vsign) : 1;
+             if (c->b_ok[m]) {
+@@ -2072,7 +2083,7 @@
+ 
+             const float ref_c = -ur;
+             const float ref_s = -ui;
+-            const float v_sign_f = is_pal ? (-(float)pal_vs) : -1.0f;
++            const float v_sign_f = is_pal ? (-(float)pal_vs) : 1.0f;   /* NTSC: +1 like the non-TBC path (was -1: mirrored hues on NTSC bars) */
+ 
+             double ph_init = wrap_2pi_d(c->w_sc_d * (double)f_act0 +
+                                         (c->w_sc_eff_d - c->w_sc_d) * (double)(c->act_start_off - c->cb_mid_off));
+@@ -2826,6 +2837,10 @@
+     float b_re[TBC_MAX_LINES];
+     float b_im[TBC_MAX_LINES];
+     uint8_t b_ok[TBC_MAX_LINES];
++    float ref_r[TBC_MAX_LINES];
++    float ref_i[TBC_MAX_LINES];
++    uint8_t ref_ok[TBC_MAX_LINES];
++    for (int m = 0; m < n_lines; m++) ref_ok[m] = 0u;
+     float sh_sorted[TBC_MAX_LINES];
+     int   n_sh_valid = 0;
+     int   n_locked   = 0;
+@@ -3034,7 +3049,52 @@
+             }
+ 
+             float uf_mag = fast_sqrtf(uf_r * uf_r + uf_i * uf_i);
+-            u_amp_seg = uf_mag / (float)n_bvalid;
++            /* Per-line burst reference (box mean of +-CVBS_BREF_W lines, prefix sums, no libm). The old one-vector-per-segment sum lost lock because the
++             * burst phase ramps along a segment (about -0.02 rad/line) and has a 3-line saw-tooth; here every line gets the local mean instead. */
++            {
++                float pr[TBC_MAX_LINES + 1], pq[TBC_MAX_LINES + 1];
++                int   pn[TBC_MAX_LINES + 1];
++                pr[0] = 0.0f; pq[0] = 0.0f; pn[0] = 0;
++                for (int m = 0; m < n_lines; m++) {
++                    float vr = 0.0f, vi = 0.0f; int vn = 0;
++                    if (b_ok[m]) {
++                        vr = b_re[m]; vi = b_im[m]; vn = 1;
++                        if (is_pal) {   /* undo the PAL V-switch like the render does, so all lines add in one phase */
++                            const float inv_s2p = 0.70710678f;
++                            int pv = ((m & 1) == 0) ? pal_even_vsign : -pal_even_vsign;
++                            float tr, ti;
++                            if (pv > 0) { tr = inv_s2p * (vr + vi); ti = inv_s2p * (vi - vr); }
++                            else        { tr = inv_s2p * (vr - vi); ti = inv_s2p * (vi + vr); }
++                            vr = tr; vi = ti;
++                        }
++                    }
++                    pr[m + 1] = pr[m] + vr; pq[m + 1] = pq[m] + vi; pn[m + 1] = pn[m] + vn;
++                }
++                float ua_sum = 0.0f; int ua_n = 0;
++                for (int m = 0; m < n_lines; m++) {
++                    int lo = m - CVBS_BREF_W; if (lo < 0) lo = 0;
++                    int hi = m + CVBS_BREF_W; if (hi > n_lines - 1) hi = n_lines - 1;
++                    int cnt = pn[hi + 1] - pn[lo];
++                    if (cnt < 4) continue;
++                    float ar = pr[hi + 1] - pr[lo], ai = pq[hi + 1] - pq[lo];
++                    float mg = fast_sqrtf(ar * ar + ai * ai);
++                    if (mg < 1e-6f) continue;
++                    float inv_mg = 1.0f / mg;
++                    ref_r[m] = ar * inv_mg; ref_i[m] = ai * inv_mg; ref_ok[m] = 1u;
++                    if (b_ok[m]) { ua_sum += mg / (float)cnt; ua_n++; }
++                }
++                int last = -1;           /* lines without enough neighbours take the nearest reference (forward, then backward) */
++                for (int m = 0; m < n_lines; m++) {
++                    if (ref_ok[m]) last = m;
++                    else if (last >= 0) { ref_r[m] = ref_r[last]; ref_i[m] = ref_i[last]; ref_ok[m] = 2u; }
++                }
++                last = -1;
++                for (int m = n_lines - 1; m >= 0; m--) {
++                    if (ref_ok[m]) last = m;
++                    else if (last >= 0) { ref_r[m] = ref_r[last]; ref_i[m] = ref_i[last]; ref_ok[m] = 2u; }
++                }
++                u_amp_seg = (ua_n > 0) ? (ua_sum / (float)ua_n) : 0.0f;
++            }
+             float mean_amp = amp_sum / (float)n_bvalid;
+             float seg_coh = u_amp_seg / (mean_amp + 1e-5f);
+ 
+@@ -3177,6 +3237,7 @@
+     rctx.line_for_y = line_for_y; rctx.t_edge = t_edge; rctx.blank_avg = blank_avg;
+     rctx.b_re = b_re; rctx.b_im = b_im; rctx.line_locked = line_locked; rctx.b_ok = b_ok;
+     rctx.row_written = row_written;
++    rctx.ref_r = ref_r; rctx.ref_i = ref_i; rctx.ref_ok = ref_ok;
+     rctx.slice_clr[0] = rctx.slice_clr[1] = rctx.slice_clr[2] = rctx.slice_clr[3] = 0u;
+ 
+     int span_y = y_hi - y_lo;

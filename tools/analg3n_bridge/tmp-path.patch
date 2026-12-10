@@ -1,0 +1,59 @@
+--- src/s2_sdr_daemon.c	2026-12-09 15:51:55.233232632 -0800
++++ srcfix/s2_sdr_daemon.c	2026-12-10 03:19:07.915775744 -0800
+@@ -180,9 +180,9 @@
+ #define PATH_ANALOG_CONF ODJI_DIR "/analog.conf"
+ #define PATH_RF_SWITCH   ODJI_DIR "/s2_rf_switch.sh"
+ #define PATH_RF_SWITCH_V "/vendor/odji/s2_rf_switch.sh"
+-#define PATH_CANVAS_BIN  "/tmp/odji-sdr-canvas.bin"
+-#define PATH_CANVAS_TMP  "/tmp/odji-sdr-canvas.bin.tmp"
+-#define PATH_SHM_BIN     "/tmp/odji-sdr-shm.bin"
++#define PATH_CANVAS_BIN  "/data/local/tmp/odji/tmp-sdr-canvas.bin"
++#define PATH_CANVAS_TMP  "/data/local/tmp/odji/tmp-sdr-canvas.bin.tmp"
++#define PATH_SHM_BIN     "/data/local/tmp/odji/tmp-sdr-shm.bin"
+ 
+ /* Shared live canvas header (legacy fallback + analog_menu sentinel) */
+ #define SDR_CANVAS_MAGIC 0x5244534fu /* "OSDR" */
+--- src/s2_rf_switch.sh	2026-12-09 01:04:49.854398650 -0800
++++ srcfix/s2_rf_switch.sh	2026-12-10 03:19:07.917899732 -0800
+@@ -9,7 +9,7 @@
+ #   /system/bin/sh /data/local/tmp/odji/s2_rf_switch.sh revert
+ #   /system/bin/sh /data/local/tmp/odji/s2_rf_switch.sh status
+ #
+-# Writes live popup progress to /tmp/odji-rf-popup.txt (STATE|PCT|LINE1|LINE2)
++# Writes live popup progress to /data/local/tmp/odji/tmp-rf-popup.txt (STATE|PCT|LINE1|LINE2)
+ # which mod_sdr_view.so renders as a centered modal overlay inside dji_glasses.
+ #
+ # STRICTLY RECEIVE ONLY. 100% volatile RAM only — cancelling out or rebooting
+@@ -27,10 +27,10 @@
+ else
+     USB3_CTL="/data/local/tmp/s2_usb3_ctl"
+ fi
+-POPUP_FILE="/tmp/odji-rf-popup.txt"
+-POPUP_TMP="/tmp/odji-rf-popup.tmp"
+-UART_LOG="/tmp/odji-lk-uart.log"
+-LOCK_DIR="/tmp/odji-rf-switch.lock"
++POPUP_FILE="/data/local/tmp/odji/tmp-rf-popup.txt"
++POPUP_TMP="/data/local/tmp/odji/tmp-rf-popup.tmp"
++UART_LOG="/data/local/tmp/odji/tmp-lk-uart.log"
++LOCK_DIR="/data/local/tmp/odji/tmp-rf-switch.lock"
+ LOG_FILE="$ODJI_DIR/rf-switch.log"
+ 
+ UART_PID=""
+@@ -162,7 +162,7 @@
+ }
+ 
+ do_hw_revert() {
+-    rm -f /tmp/odji-sdr-canvas.bin /tmp/odji-sdr-canvas.tmp 2>/dev/null || true
++    rm -f /data/local/tmp/odji/tmp-sdr-canvas.bin /data/local/tmp/odji/tmp-sdr-canvas.tmp 2>/dev/null || true
+     setprop dji.sdrs_agent_service 0 2>/dev/null || true
+     usleep 400000 2>/dev/null || sleep 1
+     pulse_gpio0_reset || true
+@@ -194,7 +194,7 @@
+     acquire_lock || return 1
+     log_msg "=== REVERT to stock DJI O4 digital RF ==="
+     popup_set "REVERT" "20" "REVERTING TO STOCK DIGITAL RF..." "STOPPING ANALOG RECEIVER"
+-    rm -f /tmp/odji-sdr-canvas.bin /tmp/odji-sdr-canvas.tmp 2>/dev/null || true
++    rm -f /data/local/tmp/odji/tmp-sdr-canvas.bin /data/local/tmp/odji/tmp-sdr-canvas.tmp 2>/dev/null || true
+     setprop dji.sdrs_agent_service 0 2>/dev/null || true
+     usleep 400000 2>/dev/null || sleep 1
+ 

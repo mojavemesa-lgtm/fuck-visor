@@ -1,0 +1,10 @@
+[Unit]
+Description=Goggles 3 analog: one adb stream, status lines to logs/stream/, newest picture to /dev/shm for live_view (receive only)
+
+[Service]
+ExecStart=/usr/bin/python3 -u %h/free-visor/tools/goggles_stream.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
