@@ -2,7 +2,7 @@
 """goggles_stream - always-on receiver of the goggles' canvas sender (odji_canvas_tx), run by the systemd user service
 `goggles-stream`. ONE adb stream carries both record types (see tools/canvas_tx/odji_canvas_tx.c):
   STA1 (status text line, about 1/s) -> appended to logs/stream/status-YYYYMMDD.log with the PC receive time in front
-  CTX1 (LZ4 picture) / CTJ1 (JPEG picture, default since 2026-12-10) / CTY1 (raw YUV picture, opt-in GOGGLES_RAW=1) -> the newest record is kept as /dev/shm/goggles_latest.rec (atomic rename);
+  CTX1 (LZ4 picture) / CTJ1 (JPEG picture, GOGGLES_RAW=0) / CTY1 (raw YUV picture, DEFAULT since 2026-12-10 07:16) -> the newest record is kept as /dev/shm/goggles_latest.rec (atomic rename);
                                          tools/live_view.py reads that file, so closing/opening the window never touches adb.
 Read-only on the goggles. Log line: "<PC time ISO> pc_ms=<PC epoch ms> ms=<goggles epoch ms> seq=.. ant=.. key=val ...".
 Events (stream down/up, prune) are lines starting "<PC time> EVENT ...". Finished days are gzipped at the next day's first line."""
