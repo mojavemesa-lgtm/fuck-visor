@@ -26,6 +26,17 @@ print(f"SLOWSTART SUMMARY: starts={len(real)} (+{len(jo)} judge-only) good={n(ro
       f"unsure={n(rows,verdict='UNSURE')} no-signal={n(rows,verdict='NOSIGNAL')} other={sum(r['verdict'] in ('NOFRAMES','NODATA','STARTFAIL') for r in rows)} "
       f"injected-test-slow={len(injs)} rate={rate} ({len(slow)}/{len(judged)} judged)")
 for r in slow: print(f"  SLOW  {r.get('ts')} run={r.get('run')} att={r.get('attempt')} action={r.get('action')} lock%={r.get('lock')} locked/s={r.get('locked_s')} sig_db={r.get('sig_db')}")
+# antenna sweep (guard v2.2): lines carry a0..a3 = lock% per antenna ANT0..ANT3 in a slow start, sig=, restore=, hold30_aN=
+sw = [r for r in rows if 'a0' in r and r['verdict'] == 'SLOW']
+if sw:
+    def lk(r, i):
+        try: return int(r.get(f'a{i}', '-').rstrip('%'))
+        except ValueError: return -1
+    clean = [r for r in sw if max(lk(r, i) for i in range(4)) >= 85]
+    print(f"ANTSWEEP: slow starts swept={len(sw)} all-antennas-slow={len(sw)-len(clean)} one-or-more-clean={len(clean)} restore-failed={sum(r.get('restore')=='FAILED' for r in sw)}")
+    for r in sw:
+        print(f"  SWEEP {r.get('ts')} att={r.get('attempt')} ANT0={r.get('a0')} ANT1={r.get('a1')} ANT2={r.get('a2')} ANT3={r.get('a3')} sig={r.get('sig')} restore={r.get('restore')}"
+              + ''.join(f" {k}={v}" for k, v in r.items() if k.startswith('hold30')))
 for r in rows:
     if r.get('action') == 'GAVEUP': print(f"  GAVE UP {r['_raw']}")
 if show:

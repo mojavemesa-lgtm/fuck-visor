@@ -1,7 +1,7 @@
 #!/bin/bash
 # slowstart_guard.sh run SWAP_SCRIPT [swap args...]   - start-up wrapper (called by swap_daemon.sh itself, see its top)
 # slowstart_guard.sh judge [key=value ...]            - judge the daemon that is running now, log one line, no redo (test harness)
-# BANDAID for the "slow start" (about 1 in 3 radio start-ups lock at ~20 % instead of ~97 %, until the next full start-up).
+# BANDAID for the "slow start" (about 1 in 5 radio start-ups lock at ~20 % instead of ~97 %, until the next full start-up).
 # Cause not known (notes/research/slowstart-tests-txoff-memwindow-1209.md); see notes/BANDAID-slowstart.md for what this does and how to read the log.
 #
 # Detection = the daemon's own numbers in analog.status: share of radio frames that locked (demod_radio_locked / demod_radio_frames, delta
@@ -11,6 +11,7 @@
 T=$(dirname "$(readlink -f "$0")"); REPO=$T/..
 CONF_MODE=$(sed -n 's/^MODE=//p' "$T/slowstart.conf" 2>/dev/null | tail -1)
 MODE=${SLOWSTART:-${CONF_MODE:-redo}}
+CONF_ANTSWEEP=$(sed -n 's/^ANTSWEEP=//p' "$T/slowstart.conf" 2>/dev/null | tail -1)
 GLOG=/data/local/tmp/slowstart.log
 SIG_MIN=-55        # GUARD: signal_db above this = a transmitter is present (tx on = -38, tx off = -65 measured 2026-12-09); at or below = "no signal, unjudged"
 GOOD_MIN=85        # % locked: >= this = good start (same label as the 12-09 tests)
@@ -36,6 +37,34 @@ OMC=/sys/devices/platform/soc/f8100000.apb/f8046000.omc   # on-chip temperature 
 readtemp(){  # -> "soc_t0_c=49.7 soc_t4_c=46.3" (degrees C, 1 decimal)
   local t; t=$(adb shell "cat $OMC/temp0 $OMC/temp4" 2>/dev/null | tr -d '\r' | awk 'NF==1 && $1+0>0 {a[n++]=$1} END{ if(n==2) printf "soc_t0_c=%.1f soc_t4_c=%.1f", a[0]/1000, a[1]/1000 }')
   TEMPS=${t:-soc_t0_c=- soc_t4_c=-}
+}
+
+# Antenna sweep (2026-12-09, live round): on a SLOW start, before any redo, hold each of the four antennas for one lock window
+# and log lock% + signal, then put the default antenna back and read it back. Question: all antennas slow, or is one clean?
+# Mask bit n = antenna ANT n (daemon fix35: ANT2 = 0x04 is the standard; 0x01 ANT0, 0x02 ANT1, 0x04 ANT2, 0x08 ANT3). Log names: a0..a3 = ANT0..ANT3.
+ACMD=/data/local/tmp/odji/analog.cmd; APEEK=/data/local/tmp/odji/peek.txt   # daemon command file; daemon answers "amask applied to capture request = 0x.." in peek.txt
+DEFMASK=${AMASK:-0x04}   # default antenna mask put back after the sweep (swap_daemon.sh standard = 0x04)
+ASETTLE=1                # seconds after set-amask before the 5 s window
+amask_read(){ adb shell "grep 'amask applied' $APEEK | tail -1" 2>/dev/null | tr -d '\r' | sed 's/.*= //'; }
+amask_set(){ adb shell "echo 'set-amask $1' >> $ACMD" >/dev/null 2>&1; }
+ant_window(){  # ant_window MASK -> sets ALOCK ASIG for one settle + one WIN window
+  local a b; amask_set "$1"; sleep "$ASETTLE"; a=$(sample); sleep "$WIN"; b=$(sample); ALOCK=-; ASIG=-
+  [ -n "$a" ] && [ -n "$b" ] && { ALOCK=$(echo "$a $b" | awk '{df=$7-$1; dl=$8-$2; if(df>0) printf "%.0f", 100*dl/df; else print "-"}'); ASIG=$(echo "$b" | cut -d' ' -f3); }
+}
+antsweep(){  # -> ANTSW="antsweep a0=..% a1=..% a2=..% a3=..% sig=..,..,..,.. restore=ok|FAILED [hold30 aN=..]"
+  local i m L= S= clean= best=-1 want
+  echo "SLOWSTART: antenna sweep (slow start): ANT0..ANT3, ~$((4*(ASETTLE+WIN)+4)) s"
+  for i in 0 1 2 3; do m=$((1<<i)); ant_window "$m"; L="$L a$i=${ALOCK}%"; S="$S${S:+,}$ASIG"
+    if [ "$ALOCK" != - ] && [ "$ALOCK" -ge "$GOOD_MIN" ] && [ "$ALOCK" -gt "$best" ]; then best=$ALOCK; clean=$i; fi; done
+  ANTSW="antsweep$L sig=$S"
+  if [ -n "$clean" ] && [ "${SLOWSTART_HOLD30:-on}" != off ]; then   # one clean antenna: does it stay clean for 30 s (6 windows)?
+    local H= k; amask_set $((1<<clean)); sleep "$ASETTLE"; local a b
+    for k in 1 2 3 4 5 6; do a=$(sample); sleep "$WIN"; b=$(sample); H="$H${H:+,}$(echo "$a $b" | awk '{df=$7-$1; dl=$8-$2; if(df>0) printf "%.0f", 100*dl/df; else print "-"}')"; done
+    ANTSW="$ANTSW hold30_a$clean=$H"
+  fi
+  amask_set "$DEFMASK"; sleep 2; want=$(printf '0x%08x' $((DEFMASK)))
+  [ "$(amask_read)" = "$want" ] || { amask_set "$DEFMASK"; sleep 2; }   # one retry, then check again
+  if [ "$(amask_read)" = "$want" ]; then ANTSW="$ANTSW restore=ok"; else ANTSW="$ANTSW restore=FAILED"; echo "SLOWSTART: WARNING default antenna mask $DEFMASK not read back after the sweep"; fi
 }
 
 # judge -> sets VERDICT (GOOD|SLOW|UNSURE|NOSIGNAL|NOFRAMES|NODATA) and the value strings
@@ -77,13 +106,14 @@ while :; do
   judge
   INJ=
   if [ -n "$SLOWSTART_FORCE_SLOW" ] && [ $attempt -le "$SLOWSTART_FORCE_SLOW" ]; then INJ="inj=1(real=$VERDICT)"; VERDICT=SLOW; fi   # TEST ONLY: pretend the first N attempts were slow
+  if [ "$VERDICT" = SLOW ] && [ "${SLOWSTART_ANTSWEEP:-${CONF_ANTSWEEP:-on}}" != off ]; then antsweep; INJ="$INJ $ANTSW"; fi   # before any redo; the sweep result rides on the SLOW log line
   case $VERDICT in
    SLOW)
      if [ "$MODE" = log ]; then logline "$(fmt $attempt logonly "$INJ")"; break; fi
      if [ $redos -ge $MAXREDO ]; then   # GUARD: at most 3 redos in a row, then carry on with the picture as it is
        logline "$(fmt $attempt GAVEUP "$INJ")"; echo "SLOWSTART: ########## GAVE UP: still slow after $MAXREDO redos, carrying on with the picture as it is ##########"; break; fi
      logline "$(fmt $attempt redo "$INJ")"; redos=$((redos+1))
-     # BANDAID: redo the full start-up (same path as a manual restart) because ~1 in 3 start-ups come up slow for an unknown cause; see notes/BANDAID-slowstart.md
+     # BANDAID: redo the full start-up (same path as a manual restart) because ~1 in 5 start-ups come up slow for an unknown cause; see notes/BANDAID-slowstart.md
      echo "SLOWSTART: slow start detected (lock $LOCKS %), redo $redos of $MAXREDO"; continue;;
    NOSIGNAL) logline "$(fmt $attempt none "unjudged=nosignal $INJ")"; echo "SLOWSTART: no signal, unjudged"; break;;
    *) logline "$(fmt $attempt none "$INJ")"; break;;

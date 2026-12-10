@@ -33,7 +33,7 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
 
 - **Picture:** standard NTSC colour bars from a home-made 5.8 GHz test transmitter are received, locked and shown in
   correct colour (decoder reports "NTSC CLR").
-- **Speed (newest, standard v2.1):** about 34.6 video fields per second (15-minute run, clean, average 34.2) with the
+- **Speed (newest standard is v2.4; speed unchanged since v2.1):** about 34.6 video fields per second (15-minute run, clean, average 34.2) with the
   "continuous ring" add-on (the radio keeps its capture ring armed and the next field is read straight away) and daemon fix35,
   see `STANDARDS.md`. One unit, colour bars; read it as a good hint, not a guarantee. The older v1 (overlap, daemon fix33b)
   gave about 25.
@@ -64,6 +64,18 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
   bring-up is the same every time; why the radio sometimes starts badly is not found. **Bandaid in v2.1:** after every
   start-up the PC checks the share of locked frames; if slow it starts again (at most 3 redos) and writes one line per
   start to a log with the chip temperature, so a pattern can show up later. Read the log with `tools/slowstart_pull.sh`.
+  **Standard v2.4 (newest, default):** v2.3 adds an early check (one I/Q dump on antenna 2 right after bring-up; if the
+  chain looks slow it switches to a clean antenna before the picture starts), and v2.4 adds an antenna picker that runs on
+  the goggles: it does nothing while the lock is healthy, and when the lock drops it scans the four antennas once and
+  switches only if the current one is sick (`tools/antpicker_g.sh`, `PICKER=on|watch|off` in `tools/slowstart.conf`).
+  Live on the bench with the close test transmitter: 10 start-ups, median first-window lock 95.8 %, the early check
+  switched antenna 2 times and one slow start was caught later by the redo; four transmitter-off cycles each gave exactly
+  one scan and "stay" (no flapping). NOT proven: the picker's real antenna switch on a sick antenna (tested with a fake
+  daemon only, 57 checks), and behaviour in flight. Back to v2.3: delete the `PICKER=` lines from `tools/slowstart.conf`
+  and run `tools/swap_daemon.sh v2.3`. Numbers: `notes/research/v2.4-install-1209.md`; build of the v2.4 pair:
+  `sim/build35scan.sh` and `sim/hook_m7pick_cs/build_cs_scan.sh` (output md5 checked against the pinned values in
+  `STANDARDS.md`). Also: `notes/research/slowstart-early-1209.md`, `slowstart-switch-1209.md`, `slowstart-antsweep-1209.md`,
+  `scan-ant-fix-1209.md`.
   Details: `notes/BANDAID-slowstart.md`, `notes/research/slowstart-pattern-oldresults-1209.md`,
   `notes/research/slowstart-testA-readback-1209.md`, `notes/research/slowstart-tests-txoff-memwindow-1209.md`.
 - **Picture blemishes:** a few junk lines at the top, and a colour moire when the test transmitter's audio subcarrier
@@ -83,6 +95,7 @@ Full findings, numbers and what was tried: [`notes/history.md`](notes/history.md
 | Receiver daemon **fix32** | `sim/s2_sdr_daemon_fix32.c`, `sim/fm_cvbs_demod_fix32.[ch]`, `sim/build32.sh` | fix30 plus the click despiker (`set-despike on\|off\|status`, on by default) |
 | Radio add-on **m7pick + settle gap** | `sim/hook_m7pick/` + `sim/patches/03-m7pick-settle-gap-stall-fix.patch` | default (`HOOK_VARIANT=settlegap`); stall fix; fast read, fixed antenna 2 (`set-amask 0x04`), `set-m7 2` |
 | Receiver daemon **fix35** + radio add-on **m7pick-cs** (standard v2, v2.1) | `sim/s2_sdr_daemon_fix35.c`, `sim/build35.sh`, `sim/hook_m7pick_cs/` (`sim/build_hooks.sh cs`) | newest: continuous-ring capture; fix34 (`sim/build34.sh`) is its first version. sha256 not listed: md5 of builds are in `tools/standards.tsv`. Pieces of `hook_m7pick_cs/` are adapted from SlayMedia's OpenDJI fork (MIT, notices kept) |
+| Receiver daemon **fix35scan** + add-on **m7pick-csscan** (standard v2.4) | `sim/s2_sdr_daemon_fix35.c` (`-DDAEMON_SCANANT`, `sim/build35scan.sh`), `sim/hook_m7pick_cs/` (`build_cs_scan.sh`) | fix35 plus a one-shot `scan-ant` command (reads I/Q of all four antennas once) used by `tools/antpicker_g.sh`; default build is unchanged |
 | Receiver daemon **fix33b** + add-on **m7pick-ov** (standard v1) | `sim/s2_sdr_daemon_fix33b.c`, `sim/build33b.sh`, `sim/hook_m7pick_ov/` | previous standard, about 25 fields/s |
 | Start-up guard (v2.1) | `tools/slowstart_guard.sh`, `tools/slowstart.conf`, `tools/slowstart_pull.sh`, `tools/slowstart_summary.py` | bandaid for the slow start, see above |
 | Radio add-on **m7pick-ov** (older, with fix33) | `sim/hook_m7pick_ov/` | with fix33 (`HOOK_VARIANT=ov`): the fa add-on plus capturing the next field during demodulation |

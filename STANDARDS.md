@@ -9,24 +9,54 @@ Add a version: copy its hook to `bin/standards/vN/`, add one line to `tools/stan
 
 
 ## Public copy: how to get the files the loader checks
-Our own add-on and daemon binaries are NOT stored in this repository (build output, git-ignored). Build them, then pin them where `swap_daemon.sh` looks (md5 values below were checked: our builds from these sources give the same md5):
+Our own add-on and daemon binaries are NOT stored in this repository (build output, git-ignored). Build them, then pin them where `swap_daemon.sh` looks (md5 values below were checked: our builds from these sources give the same md5, including the v2.4 pair fix35scan 2300e5ae... and csscan fbc01c18...):
 ```
 sim/build_hooks.sh cs ov                      # -> bin/s2_ap_hook_g3.m7pick-cs.bin, -ov.bin
-sim/build35.sh; sim/build33b.sh               # -> bin/s2_sdr_daemon.fix35, .fix33b
-mkdir -p bin/standards/v2 bin/standards/v2.1 bin/standards/v1
-cp bin/s2_ap_hook_g3.m7pick-cs.bin bin/standards/v2/; cp bin/s2_ap_hook_g3.m7pick-cs.bin bin/standards/v2.1/
+sim/hook_m7pick_cs/build_cs_scan.sh           # -> bin/s2_ap_hook_g3.m7pick-csscan.bin (v2.4 hook; checks first that the default cs build still has the pinned md5)
+sim/build35.sh; sim/build33b.sh; sim/build35scan.sh   # -> bin/s2_sdr_daemon.fix35, .fix33b, .fix35scan
+mkdir -p bin/standards/v1 bin/standards/v2 bin/standards/v2.1 bin/standards/v2.2 bin/standards/v2.3 bin/standards/v2.4
 cp bin/s2_ap_hook_g3.m7pick-ov.bin bin/standards/v1/
+for v in v2 v2.1 v2.2 v2.3; do cp bin/s2_ap_hook_g3.m7pick-cs.bin bin/standards/$v/; done
+cp bin/s2_ap_hook_g3.m7pick-csscan.bin bin/standards/v2.4/
 ```
 Needs clang + lld, arm-none-eabi-gcc, and `ODJI` pointing to your OpenDJI checkout. The "Commit:" ids in this file are from our private working history and do not exist here; the sources are under `sim/`.
+The pinned PC-side copies mentioned below (`bin/standards/vN/slowstart*.sh|conf`, `antpicker_g.sh`) are only a record of the md5 of the live files in `tools/`; the loader does not need them. `tools/slowstart.conf` here is the v2.4 one (`PICKER=on`); for v2.3 delete the `PICKER=` lines from it, for v2.2 also delete `EARLY=switch`.
 
-## v2.1 - current standard (default from 2026-12-09, set in the v2.1 commit)
+## v2.4 - current standard (default from the 2026-12-09 evening install; live result in notes/research/v2.4-install-1209.md "Step 4 result")
+- Plain words: v2.3 plus (1) the smart antenna picker on the goggles and (2) a per-antenna early-check limit. The picker (`tools/antpicker_g.sh`, started by the guard after the start-up is judged, mode `PICKER=on|watch|off` in `tools/slowstart.conf`) does nothing while the picture lock is healthy; when the lock drops it asks the daemon for ONE scan of all four antennas (new `scan-ant` command) and, if the current antenna is sick, switches to a clean one (ANT2 home, then ANT3, ANT0; ANT1 only if good twice). Rate limits: 8 s between switches, 4 switches/min then freeze. No transmitter (all chains quiet) = stay, back off. Log on the goggles: `/data/local/tmp/picker.log`. The early check now has its own ANT0 limit G0MAX=1.20 (v2.3 judged ANT0 with the ANT2 limit 1.12 and would have refused a healthy ANT0 in 5 of 8 starts). Still a BANDAID for the unknown slow-start cause (notes/BANDAID-slowstart.md).
+- Daemon `bin/s2_sdr_daemon.fix35scan` md5 2300e5ae0287e7e65b4a8ad5584d59b5 (fix35 + scan-ant); hook `bin/standards/v2.4/s2_ap_hook_g3.m7pick-csscan.bin` md5 fbc01c185a7b5cac41d2f4576ab7e796 (notes/research/scan-ant-fix-1209.md).
+- Pinned copies in `bin/standards/v2.4/`: `slowstart_guard_v24.sh`, `slowstart_early_v24.sh`, `antpicker_g.sh`, `slowstart.conf` (PICKER=on). Check: `md5sum tools/slowstart_guard_v24.sh tools/slowstart_early_v24.sh tools/antpicker_g.sh tools/slowstart.conf bin/standards/v2.4/*`.
+- Guard selection: `tools/swap_daemon.sh` uses guard v24 only when `tools/slowstart.conf` has a `PICKER=` line; the v2.3 conf has none, so v2.3 restores to exactly the v2.3 guard + early check.
+- Load: `tools/swap_daemon.sh v2.4`. Back to v2.3: `cp bin/standards/v2.3/slowstart.conf tools/slowstart.conf && tools/swap_daemon.sh v2.3` (the picker on the goggles exits by itself when the daemon restarts).
+- Unproven / limits: picker tested with a fake daemon (57 checks) and live only on the bench (close test transmitter); behaviour in flight unknown. 1-3 s lock collapses after a scan on ANT3 suspected, not proven.
+
+## v2.3 - previous standard (default 2026-12-09 12:40 to the v2.4 install)
+- Plain words: v2.2 plus the EARLY check with antenna SWITCH. Before the daemon starts, the start-up takes one I/Q dump on ANT2 (+0.5 s). If it looks slow (g or 1/g > 1.12, OR circularity >= 0.14) it dumps ANT3 then ANT0 and runs the daemon on the first clean one (mask 0x08 / 0x01) instead of a 26 s redo; if none is clean it does the normal redo. The late guard (v2.2: judge, antsweep, redo) still runs after every start. Log lines carry `ver=v2.3` and `early=OK|SWITCH|...`. Side effect: ANT3 is about 13 dB weaker than ANT2 (-51 vs -38 dB, same TX). Still a BANDAID, cause unknown (notes/BANDAID-slowstart.md). Evidence: notes/research/slowstart-switch-1209.md (50 starts, 12 slow, 11 caught live, 0 false switches; thresholds tuned on the close colour-bar TX only).
+- Daemon `bin/s2_sdr_daemon.fix35` md5 a0081f31d13dfa77de2f73efa5a771c2; hook `bin/standards/v2.3/s2_ap_hook_g3.m7pick-cs.bin` md5 d102a89840536cebcaad0af255c4b418 (same as v2.2).
+- PC-side files (pinned copies in `bin/standards/v2.3/`, record only, not enforced). The live files in `tools/` must have these md5s:
+  - `tools/slowstart_guard_v23.sh` md5 1b945529482128c6628827d7841819b2 (the guard that runs the early check; chosen by swap_daemon.sh when EARLY is log/redo/switch)
+  - `tools/slowstart.conf` md5 559c0ee3ab1af89f1ff7efc0fb22ca32 (MODE=redo, ANTSWEEP=on, EARLY=switch)
+  - `tools/slowstart_early.sh` md5 437043f72a791b6db9179b445489cc1d (g>1.12 OR circ>=0.14 trigger, commits 1af63be, c8e173c)
+  - `tools/swap_daemon.sh` reads EARLY= from slowstart.conf (md5 changes with later edits; not pinned). `tools/slowstart_guard.sh` stays the pinned v2.2 guard md5 3b3a73540b46426b2ce2dcaf9207d3f8 (used when EARLY=off).
+- Install / restore v2.3 (this is also the restore target after any test): `cp bin/standards/v2.3/slowstart.conf tools/slowstart.conf && tools/swap_daemon.sh v2.3` (plain `tools/swap_daemon.sh` does the same). Check: `tools/swap_daemon.sh status` prints `marker: v2.3`; the new log line on the goggles (`/data/local/tmp/slowstart.log`) shows `ver=v2.3 ... early=`.
+- UNDO to v2.2 (one line): `cp bin/standards/v2.2/slowstart.conf tools/slowstart.conf && tools/swap_daemon.sh v2.2` (conf without EARLY= means the pinned v2.2 guard). One-off without editing: `SLOWSTART_EARLY=off tools/swap_daemon.sh v2.2`.
+- Make it survive: nothing runs at goggles boot by itself; every start-up goes through `tools/swap_daemon.sh`, which reads the conf, so the default holds across PC and goggles reboots as long as the conf stays as pinned.
+
+## v2.2 - previous standard, FALLBACK (default 2026-12-09 until 12:40; restore with the UNDO line in v2.3)
+- Plain words: exactly v2.1 (fix35 daemon, "cs" hook, antenna 2 fixed, slow-start guard with temperature logging) plus the antenna sweep: on a SLOW start, before the redo, the guard holds ANT0..ANT3 for one lock window each, logs `antsweep a0=..% a1=..% a2=..% a3=..% sig=.. restore=ok`, puts the default mask 0x04 back and reads it back. If one antenna is clean it is also held for 30 s (`hold30_aN=`). Only the PC-side guard changed.
+- Daemon: `bin/s2_sdr_daemon.fix35` md5 a0081f31d13dfa77de2f73efa5a771c2; hook `bin/standards/v2.2/s2_ap_hook_g3.m7pick-cs.bin` md5 d102a89840536cebcaad0af255c4b418 (both same as v2/v2.1)
+- Guard (pinned, copies in `bin/standards/v2.2/`): `tools/slowstart_guard.sh` md5 3b3a73540b46426b2ce2dcaf9207d3f8, `tools/slowstart.conf` md5 a82c144dd4e812ccd5369713f6401f76 (MODE=redo, ANTSWEEP=on). Record only, not enforced.
+- Off switch for the sweep alone: `SLOWSTART_ANTSWEEP=off` or ANTSWEEP=off in slowstart.conf. Fallback: `tools/swap_daemon.sh v2.1` still uses the same live guard file, so for the exact v2.1 guard copy `bin/standards/v2.1/slowstart_guard.sh` back (md5 f72e7f35568ee959ce4936eada8dfbe8) or run with the sweep off.
+- Load: `cp bin/standards/v2.2/slowstart.conf tools/slowstart.conf && tools/swap_daemon.sh v2.2` (the conf copy removes EARLY= so the v2.2 guard is used)
+
+## v2.1 - old standard (default 2026-12-09 until v2.2; guard + temperature)
 - Plain words: exactly v2 (same fix35 daemon, same "cs" hook, antenna 2 fixed) plus the slow-start guard with temperature logging (BANDAID, notes/BANDAID-slowstart.md). The goggles side is unchanged; the guard runs on the PC inside `tools/swap_daemon.sh`.
 - Daemon: `bin/s2_sdr_daemon.fix35` md5 a0081f31d13dfa77de2f73efa5a771c2 (same as v2)
 - Hook: `bin/standards/v2.1/s2_ap_hook_g3.m7pick-cs.bin` md5 d102a89840536cebcaad0af255c4b418 (same file as v2)
 - Guard (pinned, copies in `bin/standards/v2.1/`): `tools/slowstart_guard.sh` md5 f72e7f35568ee959ce4936eada8dfbe8, `tools/slowstart.conf` md5 9afbbe4daafe0c09528b92eedce3f0a1 (MODE=redo). Check: `md5sum tools/slowstart_guard.sh tools/slowstart.conf`. Not enforced by the loader (record only).
 - Log lines carry `soc_t0_c` and `soc_t4_c` (SoC on-chip monitor points, degrees C); `tools/slowstart_pull.sh --temp` shows slow rate per temperature bin.
 - Marker: a start-up through v2.1 writes `v2.1`; the goggles that were started before this (marker `v2`) keep reporting `v2` until the next start-up. `status` accepts both because the daemon md5 is shared.
-- Load: `tools/swap_daemon.sh v2.1` (or no argument). v2 stays loadable: `tools/swap_daemon.sh v2`. Note: `v2` loaded by name also goes through the guard (it is a PC-side wrapper); `SLOWSTART=off` for a guard-free v2.
+- Load: `tools/swap_daemon.sh v2.1`. v2 stays loadable: `tools/swap_daemon.sh v2`. Note: `v2` loaded by name also goes through the guard (it is a PC-side wrapper); `SLOWSTART=off` for a guard-free v2.
 
 ## v2 - old standard (default 2026-12-09 07:56 to v2.1)
 - Plain words: the continuous-ring capture ("cs" hook) with the fix35 daemon, antenna 2 fixed. About 34.6 fields/s (15-min soak clean, avg 34.2).

@@ -594,7 +594,7 @@ static u64 g_wt_dump_last_us; static u32 g_wt_fl_open, g_wt_csv_size;
 #define GAIN_WORD_ADDR 0x712161a4u   /* fix24: record 0 of the radio's gain table (notes/live-1208b.md) */
 static u32 g_gain_on = 1u;
 /* fix28 12-08b: bring the IN stream back in step after a stream error (s2_recv_inner -1) and before the first ping of a new daemon
- * (an old daemon killed with a pre-sent request leaves a ~160 KB reply + its R32 queued; research/adversarial-stall-1208.md item 3).
+ * (an old daemon killed with a pre-sent request leaves a ~160 KB reply + its R32 queued; notes/research/adversarial-stall-1208.md item 3).
  * Reopening the usbfs fd (the old stale-discard path) does NOT remove data the radio already queued, so: read EP_IN in 64 KB
  * chunks until it stays quiet for RESYNC_QUIET_MS. Every resync is counted and shown in analog.status (usb_resync_*). */
 static int g_rx_pend;   /* defined with the fix10 pre-send state below; a drain empties the pipe, so no reply is pending after it */
@@ -1826,7 +1826,7 @@ static s32 process_radio_frame(fm_cvbs_demod_t *dm, int *dinit, const u8 *raw, u
         /* fix16: a window with no picture (radio dead third / noise) must not wreck the lock learned from good
          * windows. Measured 12-08: only ~19% of radio windows reach h_gain>=20; the rest free-ran fix9:670-681
          * (drop hsync lock + sync threshold + colour) and aged fb rows toward black. Snapshot, restore if no picture.
-         * Idea: AnalogAscention ardsp.c gap_coast (GPL-3, idea only, no code copied). research/gap-tolerant-decode.md */
+         * Idea: AnalogAscention ardsp.c gap_coast (GPL-3, idea only, no code copied). notes/research/gap-tolerant-decode.md */
         struct { float sl, wl, li, stl, nls; int hl, mh, cl, ckon; float cks; __typeof__(dm->detected_std) ds;
                  u32 vc; u8 age[CVBS_OUT_H_MAX]; } sv;
         sv.sl = dm->sync_level; sv.wl = dm->white_level; sv.li = dm->level_init; sv.stl = dm->sync_thr_locked;
@@ -2365,7 +2365,7 @@ static int s2_is_write_forbidden(u32 addr)
     if (addr >= S2_CPTX_LO  && addr < S2_CPTX_HI)  return 1;
     return 0;
 }
-enum { PK_NONE = 0, PK_R32 = 1, PK_W32 = 2, PK_REFUSE = 3, PK_M7PROBE = 4 };   /* fix28: PK_M7PROBE = "m7-probe [A0hex]" -> cmd 19 */
+enum { PK_NONE = 0, PK_R32 = 1, PK_W32 = 2, PK_REFUSE = 3, PK_M7PROBE = 4, PK_SCANANT = 5, PK_AGWRITES = 6 };   /* fix28: PK_M7PROBE = "m7-probe [A0hex]" -> cmd 19 */
 struct peek_cmd { u32 kind, addr, val, count; const char *why; char txt[72]; };
 static struct peek_cmd g_peek[PEEK_Q];
 static u32 g_peek_n, g_peek_dropped;
@@ -2395,7 +2395,7 @@ static const char *peek_w32_why(u32 addr)
 {
     if (addr & 3u) return "not 4-aligned";
 #ifdef PEEK_W_EXTRA
-    /* fix30d (2026-12-08, research/dma-reset-plan-1208.md): ONE extra writable word outside DTCM, set only by sim/build30d.sh
+    /* fix30d (2026-12-08, notes/research/dma-reset-plan-1208.md): ONE extra writable word outside DTCM, set only by sim/build30d.sh
      * (-DPEEK_W_EXTRA=0x50020008u, the dump-engine head word for the stall DMA-reset test). Without the define this build is
      * byte-identical fix30. Still passes s2_is_write_forbidden below (TX chain never writable). */
     if (addr == (u32)(PEEK_W_EXTRA)) return s2_is_write_forbidden(addr) ? "s2_is_write_forbidden (TX chain)" : 0;
@@ -2410,6 +2410,27 @@ static int peek_parse(const char *line, struct peek_cmd *c)
 {
     int w = starts_with(line, "w32 "), r = starts_with(line, "r32 ");
     mset(c, 0, sizeof(*c));
+#ifdef DAEMON_SCANANT
+    if (starts_with(line, "scan-ant")) {   /* scanch 12-09: per-antenna rms/cm/g in one hook command (cmd 20, hook built with -DM7_SCANANT); one "scanant ..." line in peek.txt */
+        c->kind = PK_SCANANT;
+        { u32 i = 0; while (line[i] && i < sizeof(c->txt) - 1u) { c->txt[i] = line[i]; i++; } c->txt[i] = 0; }
+        return 1;
+    }
+#endif
+#ifdef DAEMON_AGWRITES
+    if (starts_with(line, "ag-writes") || starts_with(line, "ag-log")) {   /* agw 12-09: "ag-writes MASK [R25 R21]" (hex; MASK bits G1=1 G2=2 G3=4 B6=8; R25 default 0x16, R21 default 0x7c) or "ag-log" (dump the hook's write log); hook cmd 22 (-DM7_AGWRITES) */
+        c->kind = PK_AGWRITES; c->addr = 0x80000000u; c->val = 0; c->count = 0;
+        { u32 i = 0; while (line[i] && i < sizeof(c->txt) - 1u) { c->txt[i] = line[i]; i++; } c->txt[i] = 0; }
+        if (starts_with(line, "ag-writes")) {
+            const char *q = peek_skip(line + 9);
+            if (peek_hex(&q, &c->addr) || (c->addr & ~0xfu)) { c->kind = PK_REFUSE; c->why = "bad MASK (hex, bits 0..3)"; return 1; }
+            q = peek_skip(q);
+            if (*q) { if (peek_hex(&q, &c->val) || c->val > 0x7fu) { c->kind = PK_REFUSE; c->why = "bad R25 (hex 0..7f)"; return 1; } q = peek_skip(q); }
+            if (*q) { if (peek_hex(&q, &c->count) || c->count > 0xffu) { c->kind = PK_REFUSE; c->why = "bad R21 (hex 0..ff)"; return 1; } }
+        }
+        return 1;
+    }
+#endif
     if (starts_with(line, "m7-probe")) {   /* fix28: read-only M7 probe of the m7fast hook; A0 bit0 = also the cached bench (risky) */
         const char *q = peek_skip(line + 8); c->kind = PK_M7PROBE;
         { u32 i = 0; while (line[i] && i < sizeof(c->txt) - 1u) { c->txt[i] = line[i]; i++; } c->txt[i] = 0; }
@@ -2497,6 +2518,51 @@ static void run_peek_queue(int fd)
                 }
                 p = g_peek_txt; *p = 0;
             }
+#ifdef DAEMON_SCANANT
+        } else if (c.kind == PK_SCANANT) {   /* scanch 12-09: reply = 16 words, layout in hook_m7pick_cs.c case CMD_ANT_SCAN */
+            u32 sv[16]; struct odji_rsp rsp; u64 t0 = now_us();
+            int rr = s2_cmd(fd, 20u, 0, 0, 0, 0, &rsp, sv, sizeof sv, 3000);
+            u64 dt = now_us() - t0;
+            p = peek_ts(p);
+            if (rr != 0 || rsp.len != sizeof sv) {
+                p = buf_str(p, "scanant FAILED rc="); p = buf_u64(p, (u64)(rr < 0 ? 0u - (u32)rr : (u32)rr)); p = buf_str(p, " len="); p = buf_u64(p, rsp.len); p = buf_str(p, " status="); p = peek_h8(p, rsp.status); p = buf_str(p, "\n");
+            } else {
+                p = buf_str(p, "scanant status="); p = peek_h8(p, rsp.status); p = buf_str(p, " us="); p = buf_u64(p, dt);
+                p = buf_str(p, " n="); p = buf_u64(p, sv[0]); p = buf_str(p, ","); p = buf_u64(p, sv[1]);
+                p = buf_str(p, " st="); p = peek_h8(p, sv[2]); p = buf_str(p, ","); p = peek_h8(p, sv[3]);   /* scan-ant fix: write pointers (bit 0 = wrapped), for the log */
+                for (u32 a = 0; a < 4u; a++) {   /* rms*100 / cm / g*1000 per antenna */
+                    p = buf_str(p, " a"); p = buf_u64(p, a); p = buf_str(p, "="); p = buf_u64(p, sv[4u + a * 3u]);
+                    p = buf_str(p, "/"); p = buf_u64(p, sv[5u + a * 3u]); p = buf_str(p, "/"); p = buf_u64(p, sv[6u + a * 3u]);
+                }
+                p = buf_str(p, "\n");
+            }
+#endif
+#ifdef DAEMON_AGWRITES
+        } else if (c.kind == PK_AGWRITES) {   /* agw 12-09: reply pages of 8 header words + n*4 log words, layout in hook_m7pick_cs.c case CMD_AG_WRITES; one "[AG] ..." line per write: addr old new readback */
+            u32 av[8u + 4u * 36u]; struct odji_rsp rsp; u64 t0 = now_us(); u32 nlog = 0, got = 0;
+            for (u32 pg = 0; pg < 20u; pg++) {   /* 20 pages x 36 = 720 >= the hook's 512-entry log */
+                int rr = s2_cmd(fd, 22u, pg == 0u ? c.addr : 0x80000000u, c.val, c.count, pg, &rsp, av, sizeof av, 6000);
+                char *q = g_peek_txt; *q = 0;
+                if (rr != 0 || rsp.len < 32u || (rsp.status != 0u)) {
+                    q = peek_ts(q); q = buf_str(q, "[AG] FAILED rc="); q = buf_u64(q, (u64)(rr < 0 ? 0u - (u32)rr : (u32)rr)); q = buf_str(q, " len="); q = buf_u64(q, rsp.len); q = buf_str(q, " status="); q = peek_h8(q, rsp.status); q = buf_str(q, " page="); q = buf_u64(q, pg); q = buf_str(q, "\n");
+                    peek_append(g_peek_txt, (size_t)(q - g_peek_txt)); break;
+                }
+                nlog = av[3];
+                if (pg == 0u) {
+                    q = peek_ts(q); q = buf_str(q, "[AG] hdr mask/applied="); q = peek_h8(q, av[0]); q = buf_str(q, " r25="); q = peek_h8(q, av[1]); q = buf_str(q, " r21="); q = peek_h8(q, av[2]);
+                    q = buf_str(q, " nlog="); q = buf_u64(q, nlog); q = buf_str(q, " nover="); q = buf_u64(q, av[4]); q = buf_str(q, " info="); q = peek_h8(q, av[5]);
+                    q = buf_str(q, " skip/reapply="); q = peek_h8(q, av[6]); q = buf_str(q, " us="); q = buf_u64(q, now_us() - t0); q = buf_str(q, "\n");
+                    peek_append(g_peek_txt, (size_t)(q - g_peek_txt));
+                }
+                for (u32 k = 0; k < av[7] && 8u + 4u * k + 3u < sizeof av / 4u; k++) {
+                    q = g_peek_txt; q = peek_ts(q); q = buf_str(q, "[AG] w "); q = peek_h8(q, av[8u + 4u * k]); q = buf_str(q, " old "); q = peek_h8(q, av[9u + 4u * k]);
+                    q = buf_str(q, " new "); q = peek_h8(q, av[10u + 4u * k]); q = buf_str(q, " rb "); q = peek_h8(q, av[11u + 4u * k]); q = buf_str(q, "\n");
+                    peek_append(g_peek_txt, (size_t)(q - g_peek_txt)); got++;
+                }
+                if (got >= nlog || av[7] == 0u) break;
+            }
+            p = g_peek_txt; *p = 0;
+#endif
         } else if (c.kind == PK_R32) {
             if (peek_rd(fd, c.addr, c.count, v, &st) != 0) {
                 p = peek_ts(p); p = buf_str(p, "r32 FAILED addr="); p = peek_h8(p, c.addr); p = buf_str(p, " status="); p = peek_h8(p, st); p = buf_str(p, "\n");

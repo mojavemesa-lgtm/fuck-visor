@@ -1,5 +1,7 @@
 # version<TAB>date<TAB>daemon (bin/s2_sdr_daemon.<name>)<TAB>daemon md5<TAB>hook variant<TAB>pinned hook file<TAB>hook md5<TAB>fields/s<TAB>commit
 # newest = LAST line. Add v3 = one new line (and copy its hook into bin/standards/v3/). See STANDARDS.md.
 v1	2026-12-08	fix33b	1abbc94f3f97672e8b3ccfcc93e6a165	ov	bin/standards/v1/s2_ap_hook_g3.m7pick-ov.bin	b678df6dc4e50d68f6313112e54eef44	25	e8aaba5
-v2	2026-12-09	fix35	a0081f31d13dfa77de2f73efa5a771c2	cs	bin/standards/v2/s2_ap_hook_g3.m7pick-cs.bin	d102a89840536cebcaad0af255c4b418	34.6	c4b8bd0
 v2.1	2026-12-09	fix35	a0081f31d13dfa77de2f73efa5a771c2	cs	bin/standards/v2.1/s2_ap_hook_g3.m7pick-cs.bin	d102a89840536cebcaad0af255c4b418	34.6	e684ea8
+v2.2	2026-12-09	fix35	a0081f31d13dfa77de2f73efa5a771c2	cs	bin/standards/v2.2/s2_ap_hook_g3.m7pick-cs.bin	d102a89840536cebcaad0af255c4b418	34.6	e684ea8
+v2.3	2026-12-09	fix35	a0081f31d13dfa77de2f73efa5a771c2	cs	bin/standards/v2.3/s2_ap_hook_g3.m7pick-cs.bin	d102a89840536cebcaad0af255c4b418	34.6	c8e173c
+v2.4	2026-12-09	fix35scan	2300e5ae0287e7e65b4a8ad5584d59b5	csscan	bin/standards/v2.4/s2_ap_hook_g3.m7pick-csscan.bin	fbc01c185a7b5cac41d2f4576ab7e796	34.6	5133a0a+696bc41+6dc3213

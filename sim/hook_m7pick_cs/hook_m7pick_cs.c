@@ -95,6 +95,18 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 #define CMD_RESTORE_DIGITAL   14u
 /* 16: capture + FM demod on the M7, int8 baseband out (idea: SlayMedia/OpenDJI 6e7d941, MIT) */
 #define CMD_FM_DEMOD          16u
+#ifdef M7_SCANANT
+/* 20: per-antenna scan, all 4 chains in one command, NO retune. Only compiled with -DM7_SCANANT (test build); the pinned hook does not contain it.
+ * Idea and maths: AnalG3N CMD_SCAN_CH a0==0 probe (yi5/AnalG3N 18442b1, sdr/s2_ap_hook.c:2567-2643, MIT, (c) 2026 LAP87; see CREDITS.md).
+ * Our own number (20) because our CMD_SCAN_CH (11) is the older channel scan that retunes. */
+#define CMD_ANT_SCAN          20u
+#endif
+#ifdef M7_AGWRITES
+/* 22: AnalG3N-style RX gain / bandwidth writes (G1 gain LUT + shadows, G2 DTCM SPI templates, G3 direct SPI to the two RF chips, B6 bandwidth retune toggle).
+ * Only compiled with -DM7_AGWRITES (test build); the pinned hook does not contain it. All groups are OFF at start; a0 = mask turns them on/off at run time.
+ * Port of yi5/AnalG3N 18442b1 sdr/s2_ap_hook.c:314-538 (gain), :601-632 (bw toggle), :699-702 (re-apply after tune); MIT, (c) 2026 LAP87, see CREDITS.md. */
+#define CMD_AG_WRITES         22u
+#endif
 
 /* Optional flag in CMD_IQ_CAPTURE a3 (sf_count): wait for active 5.8G window before full capture */
 #define IQ_FLAG_WAIT_ACTIVE   0x80000000u
@@ -180,6 +192,218 @@ static int is_valid_n3_5g_nf(uint32_t nf)
     return 0;
 }
 
+#ifdef M7_AGWRITES
+/* ---- AnalG3N-style RX gain / bandwidth writes (cmd 22). Port of yi5/AnalG3N 18442b1 sdr/s2_ap_hook.c:314-538, MIT, (c) 2026 LAP87.
+ * Groups, each a run-time bit in g_ag_mask (all 0 at start): G1 gain LUT + shadows, G2 DTCM SPI templates, G3 direct SPI, B6 bw retune toggle.
+ * Every write is logged in g_ag_log as 4 words: addr, old value, new value, read-back. Nothing here touches flash; RAM words and RF-chip registers only. */
+#define AG_G1 1u                 /* gain LUT (SHARERAM) + current-gain shadow words */
+#define AG_G2 2u                 /* L1C DTCM SPI sequencer templates */
+#define AG_G3 4u                 /* direct SPI register writes to both RF chips */
+#define AG_B6 8u                 /* bw retune toggle: tune nf+-1 and back so L1C applies a new bw */
+#define AG_TPL_MAX 64u           /* GUARD: table size = AnalG3N G3_RFIC_TPL_MAX (27-30 matches seen on fw 1600); extra matches would be dropped, counts show it. 2026-12-09 */
+#define AG_LUT_LEN 17u
+#define AG_LOG_MAX 512u          /* GUARD: write-log ring size; entries past it are counted in g_ag_nover (reply word 4), never silently lost. 2026-12-09 */
+#define AG_PAGE 36u              /* log entries per reply page (8 header words + 4 words per entry) */
+#define AG_LUT_PTR   0x7126c0e0u /* L1C DTCM word that points to the 17-word 5.8 GHz RX gain LUT */
+#define AG_LUT_DEF   0x73002e34u /* LUT address on fw 1600 (45/45 dumps) */
+#define AG_SHADOW0   0x7126c17cu /* L1C DTCM live current-gain shadow, chip 0 */
+#define AG_SHADOW1   0x7126c180u /* L1C DTCM live current-gain shadow, chip 1 */
+#define AG_TPL_LO    0x7125d000u /* DTCM region holding the pre-compiled RF-chip SPI sequencer templates */
+#define AG_TPL_HI    0x7126c7c0u /* last start address AnalG3N scans */
+static uint32_t g_ag_mask, g_ag_applied, g_ag_r25, g_ag_r21, g_ag_reapply, g_ag_in_b6;   /* zero-init -> .bss */
+static uint32_t g_ag_full_addr[AG_TPL_MAX], g_ag_full_o25[AG_TPL_MAX], g_ag_full_o2d[AG_TPL_MAX], g_ag_full_cnt, g_ag_gain_cnt;
+static uint32_t g_ag_short_addr[AG_TPL_MAX], g_ag_short_cnt, g_ag_scanned;
+static uint32_t g_ag_lut_addr, g_ag_lut_orig[AG_LUT_LEN], g_ag_lut_saved, g_ag_shadow_orig[2], g_ag_shadow_skip;
+static uint32_t g_ag_log[AG_LOG_MAX][4], g_ag_nlog, g_ag_nover;
+static uint32_t g_ag_res[8u + 4u * AG_PAGE];
+
+static void send_rsp(void *dev, uint32_t cmd, uint32_t status, const void *payload, uint32_t len);
+
+static void ag_log(uint32_t addr, uint32_t old, uint32_t nw, uint32_t rb)
+{
+    if (g_ag_nlog >= AG_LOG_MAX) { g_ag_nover++; return; }
+    g_ag_log[g_ag_nlog][0] = addr; g_ag_log[g_ag_nlog][1] = old; g_ag_log[g_ag_nlog][2] = nw; g_ag_log[g_ag_nlog][3] = rb;
+    g_ag_nlog++;
+}
+
+/* one logged RAM word write; refuses addresses the receive-only write guard forbids (logs rb = 0xdead0000) */
+static void ag_w32(uint32_t addr, uint32_t val)
+{
+    uint32_t old = REG32(addr);
+    if (is_write_forbidden(addr)) { ag_log(addr, old, val, 0xdead0000u); return; }
+    REG32(addr) = val;
+    ag_log(addr, old, val, REG32(addr));
+}
+
+static void ag_spi_write(uint32_t ch, uint32_t reg, uint32_t val)
+{
+    uint32_t base = (ch == 0u) ? 0x52008800u : 0x52009000u;   /* RF-chip SPI controller: CH0 = RX0/RX1, CH1 = ANT2/ANT3 */
+    uint32_t trg  = (ch == 0u) ? 0x00a42001u : 0x00a42021u;   /* start word AnalG3N uses for each chip */
+    REG32(base + 0x10u) = 0x00000780u;                        /* mode: write */
+    REG32(base + 0x14u) = ((reg & 0x7fffu) << 8) | (val & 0xffu);   /* register number and value */
+    __asm__ volatile("dsb sy\n\t" ::: "memory");
+    REG32(base + 0x1cu) = trg;
+    for (uint32_t t = 0u; t < 4000u; t++) { if (REG32(base + 0x44u) & 2u) break; }   /* wait for done flag (bit 1) */
+    REG32(base + 0x50u) = 2u;                                 /* clear done flag */
+}
+
+static __attribute__((noinline)) uint32_t ag_spi_read(uint32_t ch, uint32_t reg)
+{
+    uint32_t base = (ch == 0u) ? 0x52008800u : 0x52009000u;
+    uint32_t trg  = (ch == 0u) ? 0x00a42001u : 0x00a42021u;
+    REG32(base + 0x10u) = 0x00c00781u;                        /* mode: read */
+    REG32(base + 0x14u) = 0x8000u | ((reg & 0x7fu) << 8);     /* bit 15 = read, register number */
+    __asm__ volatile("dsb sy\n\t" ::: "memory");
+    REG32(base + 0x1cu) = trg;
+    for (uint32_t t = 0u; t < 4000u; t++) { if (REG32(base + 0x44u) & 4u) break; }   /* wait for read-done flag (bit 2) */
+    uint32_t v = REG32(base + 0x18u) & 0xffffu;               /* read data */
+    REG32(base + 0x50u) = 4u;                                 /* clear read-done flag */
+    REG32(base + 0x10u) = 0x00000780u;
+    return v;
+}
+
+/* AnalG3N hook:414-429 write sequence, verbatim. The log gets old / new / read-back per register (read before and after the sequence, so the strobe timing is AnalG3N's). */
+static void ag_spi_apply(uint32_t r21, uint32_t r25)
+{
+    static const uint8_t regs[5] = { 0x7cu, 0x25u, 0x2du, 0x21u, 0x29u };
+    uint32_t r21_lo = r21 & 0xfeu, r21_hi = r21_lo | 1u;
+    for (uint32_t ch = 0u; ch < 2u; ch++) {
+        uint32_t old[5], nw[5];
+        for (uint32_t k = 0u; k < 5u; k++) old[k] = ag_spi_read(ch, regs[k]) & 0xffu;
+        nw[0] = 0u; nw[1] = r25 & 0x7fu; nw[2] = r25 & 0x7fu; nw[3] = r21_lo; nw[4] = r21_lo;
+        ag_spi_write(ch, 0x7cu, 0x00u);
+        ag_spi_write(ch, 0x25u, r25 & 0x7fu);
+        ag_spi_write(ch, 0x2du, r25 & 0x7fu);
+        ag_spi_write(ch, 0x21u, r21_hi);
+        ag_spi_write(ch, 0x21u, r21_lo);
+        ag_spi_write(ch, 0x29u, r21_hi);
+        ag_spi_write(ch, 0x29u, r21_lo);
+        for (uint32_t k = 0u; k < 5u; k++)
+            ag_log(0xa0000000u | (ch << 8) | regs[k], old[k], nw[k], ag_spi_read(ch, regs[k]) & 0xffu);   /* pseudo address: 0xA0 | chip | register */
+    }
+}
+
+static void ag_lut_save_once(void)
+{
+    if (g_ag_lut_saved) return;
+    uint32_t lut = REG32(AG_LUT_PTR);
+    if (lut < 0x73000000u || lut > 0x73017f00u || (lut & 3u) != 0u) lut = AG_LUT_DEF;
+    if (REG32(lut) == 0x16u && REG32(lut + 4u) == 0x15u && REG32(lut + 8u) == 0x14u) {   /* stock LUT starts 0x16,0x15,0x14 */
+        g_ag_lut_addr = lut;
+        for (uint32_t i = 0u; i < AG_LUT_LEN; i++) g_ag_lut_orig[i] = REG32(lut + i * 4u);
+        g_ag_shadow_orig[0] = REG32(AG_SHADOW0); g_ag_shadow_orig[1] = REG32(AG_SHADOW1);
+        g_ag_lut_saved = 1u;
+    }
+}
+
+static void ag_tpl_scan_once(void)
+{
+    if (g_ag_scanned) return;
+    g_ag_scanned = 1u;
+    for (uint32_t a = AG_TPL_LO; a <= AG_TPL_HI; a += 4u) {
+        if (REG32(a) != 0x217cu) continue;      /* r21 write word at the pattern anchor */
+        if (a >= 0x7125d018u && REG32(a - 16u) == 0x0780u && REG32(a - 12u) == 0x7c00u && REG32(a - 8u) == 0x2001u && REG32(a - 4u) == 0x217du &&
+            REG32(a + 4u) == 0x2801u && REG32(a + 8u) == 0x297du && REG32(a + 12u) == 0x297cu && REG32(a + 16u) == 0x0780u) {
+            if (g_ag_full_cnt < AG_TPL_MAX) {
+                uint32_t k = g_ag_full_cnt++;
+                g_ag_full_addr[k] = a - 24u; g_ag_full_o25[k] = REG32(a - 24u); g_ag_full_o2d[k] = REG32(a - 20u);
+                if ((g_ag_full_o25[k] & 0xfff0u) == 0x2510u) g_ag_gain_cnt++;
+            }
+        } else if (REG32(a + 4u) == 0x2801u && REG32(a + 8u) == 0x297du && REG32(a + 12u) == 0x297cu && REG32(a + 16u) == 0x0780u) {
+            if (g_ag_short_cnt < AG_TPL_MAX) g_ag_short_addr[g_ag_short_cnt++] = a;
+        }
+    }
+}
+
+/* G1: LUT 17 words = r25, shadows only if both <= 0x1f (AnalG3N :474-490). restore=1 writes the saved stock values back (AnalG3N writes 0x15/0x16 to the shadows; here the saved ones, stock is 0x16/0x16). */
+static void ag_do_g1(int restore, uint32_t r25)
+{
+    ag_lut_save_once();
+    if (!g_ag_lut_saved) return;            /* LUT not as expected: no write at all (info word shows lut_ok = 0) */
+    for (uint32_t i = 0u; i < AG_LUT_LEN; i++) ag_w32(g_ag_lut_addr + i * 4u, restore ? g_ag_lut_orig[i] : r25);
+    if (restore) { ag_w32(AG_SHADOW0, g_ag_shadow_orig[0]); ag_w32(AG_SHADOW1, g_ag_shadow_orig[1]); }
+    else if (REG32(AG_SHADOW0) <= 0x1fu && REG32(AG_SHADOW1) <= 0x1fu) { ag_w32(AG_SHADOW0, r25); ag_w32(AG_SHADOW1, r25); }
+    else g_ag_shadow_skip++;
+    __asm__ volatile("dsb sy\n\t" ::: "memory");
+}
+
+/* G2: template rewrite (AnalG3N :494-516). Difference: full matches whose first word is not 0x251x (calibration blocks 0x2548 etc.) are left alone entirely
+ * (AnalG3N rewrites their r21 words too; 10 of ~29 matches on fw 1600 are such blocks, see analg3n-writes-prep-1209.md). Restore writes the pattern constants / saved words. */
+static void ag_do_g2(int restore, uint32_t r21, uint32_t r25)
+{
+    ag_tpl_scan_once();
+    uint32_t lo = r21 & 0xfeu, hi = lo | 1u;
+    if (restore) { lo = 0x7cu; hi = 0x7du; r25 = 0u; }   /* stock r21 pattern words 0x217d/0x217c/0x297d/0x297c */
+    for (uint32_t i = 0u; i < g_ag_full_cnt; i++) {
+        uint32_t a = g_ag_full_addr[i];
+        if ((g_ag_full_o25[i] & 0xfff0u) != 0x2510u) continue;
+        if (restore) { ag_w32(a, g_ag_full_o25[i]); ag_w32(a + 4u, g_ag_full_o2d[i]); }
+        else         { ag_w32(a, 0x2500u | r25);    ag_w32(a + 4u, 0x2d00u | r25); }
+        ag_w32(a + 20u, 0x2100u | hi); ag_w32(a + 24u, 0x2100u | lo); ag_w32(a + 32u, 0x2900u | hi); ag_w32(a + 36u, 0x2900u | lo);
+    }
+    for (uint32_t i = 0u; i < g_ag_short_cnt; i++) {
+        uint32_t a = g_ag_short_addr[i];
+        ag_w32(a, 0x2100u | lo); ag_w32(a + 8u, 0x2900u | hi); ag_w32(a + 12u, 0x2900u | lo);
+    }
+    __asm__ volatile("dsb sy\n\t" ::: "memory");
+}
+
+static uint32_t tune_5g_sync(uint32_t nf, uint32_t *out_ms);
+
+/* B6 (AnalG3N :621-625): L1C only applies a new bw on a real NF transition, so tune nf+-1 and back. */
+static void ag_b6_toggle(void)
+{
+    uint32_t w = REG32(L1C_RF_CUR_NF), nf = w & 0xffffu;
+    if (g_ag_in_b6 || !is_valid_n3_5g_nf(nf)) { ag_log(0xb6000000u, w, 0u, 0xdead0001u); return; }
+    uint32_t tmp = is_valid_n3_5g_nf(nf + 1u) ? (nf + 1u) : (nf - 1u);
+    g_ag_in_b6 = 1u;
+    (void)tune_5g_sync(tmp, NULL);
+    uint32_t mid = REG32(L1C_RF_CUR_NF);
+    (void)tune_5g_sync(nf, NULL);
+    g_ag_in_b6 = 0u;
+    ag_log(0xb6000000u, w, mid, REG32(L1C_RF_CUR_NF));   /* before / while on nf+-1 / after */
+}
+
+/* after each tune (AnalG3N :699-702): put the SPI gain back. AnalG3N does it only if gain is "custom"; here whenever G3 is on. */
+static void ag_post_tune(void)
+{
+    if (!(g_ag_applied & AG_G3)) return;
+    ag_log(0xb0000000u | g_ag_reapply++, REG32(L1C_RF_CUR_NF), g_ag_r25, g_ag_r21);   /* marker: re-apply no. n after a tune */
+    ag_spi_apply(g_ag_r21, g_ag_r25);
+}
+
+/* newmask = wanted state of G1|G2|G3 (+B6 gate). Groups going off are restored to stock; groups on are (re)applied. */
+static void ag_apply(uint32_t newmask, uint32_t r25, uint32_t r21)
+{
+    uint32_t was = g_ag_applied, wasb6 = g_ag_mask & AG_B6, on = newmask & (AG_G1 | AG_G2 | AG_G3);
+    g_ag_r25 = r25; g_ag_r21 = r21 & 0xfeu;
+    g_ag_mask = newmask;
+    if (on & AG_G1) ag_do_g1(0, r25); else if (was & AG_G1) ag_do_g1(1, 0u);
+    if (on & AG_G2) ag_do_g2(0, r21, r25); else if (was & AG_G2) ag_do_g2(1, 0u, 0u);
+    g_ag_applied = on;
+    if (on & AG_G3) ag_spi_apply(r21, r25);
+    else if (was & AG_G3) ag_spi_apply(0x7cu, 0x16u);   /* AnalG3N restore: stock r21 0x7c, r25 0x16 */
+    if ((newmask & AG_B6) && !wasb6) ag_b6_toggle();    /* B6 turned on: one retune toggle now, and set_bw_code toggles from now on */
+}
+
+static void ag_restore_all(void)
+{
+    if (g_ag_applied) ag_apply(g_ag_mask & AG_B6, 0x16u, 0x7cu);
+}
+
+static void ag_reply_page(void *dev, uint32_t page, uint32_t st)
+{
+    uint32_t first = page * AG_PAGE, n = (first < g_ag_nlog) ? (g_ag_nlog - first) : 0u;
+    if (n > AG_PAGE) n = AG_PAGE;
+    g_ag_res[0] = g_ag_mask | (g_ag_applied << 8); g_ag_res[1] = g_ag_r25; g_ag_res[2] = g_ag_r21; g_ag_res[3] = g_ag_nlog;
+    g_ag_res[4] = g_ag_nover;
+    g_ag_res[5] = g_ag_full_cnt | (g_ag_gain_cnt << 8) | (g_ag_short_cnt << 16) | (g_ag_lut_saved << 24) | (g_ag_scanned << 25);
+    g_ag_res[6] = g_ag_shadow_skip | (g_ag_reapply << 8); g_ag_res[7] = n;
+    for (uint32_t i = 0u; i < n; i++) for (uint32_t k = 0u; k < 4u; k++) g_ag_res[8u + i * 4u + k] = g_ag_log[first + i][k];
+    send_rsp(dev, CMD_AG_WRITES, st, g_ag_res, (8u + 4u * n) * 4u);
+}
+#endif
+
 static uint32_t set_bw_code(uint32_t bw)
 {
 #ifdef TARGET_G3_1400
@@ -195,6 +419,9 @@ static uint32_t set_bw_code(uint32_t bw)
     REG32(L1C_SCAN_BW) = (cur & 0x0000ffffu) | (bw << 16);
 #endif
     __asm__ volatile("dsb sy\n\t" ::: "memory");
+#ifdef M7_AGWRITES
+    if ((g_ag_mask & AG_B6) && !g_ag_in_b6 && (((REG32(L1C_RF_CUR_NF) >> 16) & 0xffffu) != bw)) ag_b6_toggle();   /* B6: new bw only counts after an NF change */
+#endif
     return REG32(L1C_SCAN_BW);
 }
 
@@ -206,6 +433,9 @@ static void restore_digital_stock(void)
     REG32(G3_SCAN_SLOT1_BW) = 0x00000005u;
     REG32(G3_SCAN_SLOT0_B)  = 0x00040a00u;
     REG32(G3_SCAN_SLOT1_B)  = 0x00050856u;
+#ifdef M7_AGWRITES
+    ag_restore_all();   /* AnalG3N restore_digital_stock: gain back to stock */
+#endif
 #else
     set_bw_code(5u);
     REG32(L1C_SCAN_SLOT0) = 0x0a000200u;
@@ -245,6 +475,9 @@ static uint32_t tune_5g_sync(uint32_t nf, uint32_t *out_ms)
     if (cur == nf && ms > 0u) {
         VTASK_DELAY(35);
     }
+#ifdef M7_AGWRITES
+    if (cur == nf) ag_post_tune();
+#endif
     if (out_ms) *out_ms = ms;
     return cur;
 }
@@ -559,7 +792,7 @@ static uint32_t run_iq_capture_once(uint32_t cfg, uint32_t len, uint32_t ant_mas
      * across at least one whole 1 ms tick (tick count >= freeze tick + 2), the same minimum the streaming path's
      * VTASK_DELAY(2) gives. Waits only when the last freeze is < 2 ticks old (arm right after an EMPTY window or a
      * gate probe) or when DUMP_CTL was found enabled; picture windows (freeze ~37 ms earlier) do not wait.
-     * See research/stall-rootcause-review-1208.md. */
+     * See notes/research/stall-rootcause-review-1208.md. */
     uint32_t ctl_was_on = REG32(L1C_RXDFE_DUMP_CTL + 0x00u);
     REG32(L1C_RXDFE_DUMP_CTL + 0x00u) = 0u;
     REG32(base + 0x38u) = 1u;
@@ -800,7 +1033,7 @@ static inline uint32_t m7_cyc(void) { return g_dwt_state > 0 ? REG32(DWT_CYCCNT_
 
 #ifdef M7_OV
 /* ======== m7pick-ov (2026-12-09): arm field N+1 while field N is still demodulated =========================
- * Design: research/m7-overlap-design-1209.md. Logic (host-tested): s2_ovlap.h. Only cmd 18 uses it, and only when the
+ * Design: notes/research/m7-overlap-design-1209.md. Logic (host-tested): s2_ovlap.h. Only cmd 18 uses it, and only when the
  * request carries a hint in a1 bits 8-11 (the NEXT request's chain mask); without the hint nothing changes. */
 static struct ov_ctl g_ov;
 static uint32_t g_ov_base;      /* DMA control block base used for the armed capture */
@@ -887,7 +1120,7 @@ static uint32_t ov_finish(uint32_t timeout_ms)
 #include "s2_csring.h"
 /* cs_lut.h moved to the daemon (cs_expand.h, fix35) */
 #include "s2_cs_demod.h"
-/* ======== m7pick-cs (2026-12-09): arm the RX ring ONCE and follow it (research/continuous-ring-port-1209.md) ====
+/* ======== m7pick-cs (2026-12-09): arm the RX ring ONCE and follow it (notes/research/continuous-ring-port-1209.md) ====
  * Ring-follow rules: s2_csring.h (host-tested by cs_hosttest.c). Discriminator: s2_cs_demod.h (SlayMedia fms_block_pa, MIT,
  * (c) 2026 LAP87) + cs_lut.h (our int8 phase counts, now applied by the daemon). Any problem -> the ov per-field re-arm path below runs as before. */
 #define CS_RING_B    0x001e0000u   /* ring length written to base+0x28 = 245760 pairs x 8 B = 16 ms (their ring_len) */
@@ -1732,6 +1965,74 @@ static void odji_sdr_task(void *arg)
             send_rsp(opened, CMD_SCAN_CH, (cur == nf) ? 0u : 0xe0000003u, res, sizeof(res));
             break;
         }
+#ifdef M7_SCANANT
+        case CMD_ANT_SCAN: {
+            /* Reply (16 words, status 0 = both captures ok, 0xe0000005 = a capture gave no data, its words are 0):
+             *   [0]=nsamp(ANT2/3 pair) [1]=nsamp(ANT0/1 pair) [2]=st(0x0c capture) [3]=st(0x03 capture)
+             *   then per antenna ANT0,ANT1,ANT2,ANT3 three words: rms*100, cm, g*1000
+             *   rms*100 = 4*isqrt(mean((di*di+dq*dq+8)>>4)*10000); cm = mean(|di|+|dq|)*100000/(rms+1) (0 if rms<100); g = I.std/Q.std *1000.
+             * a1 = capture bytes per pair (0 = 0x28000, max 0x000f0000). Reads every 2nd sample (words 2,3 of each 16-B group), as AnalG3N does. */
+            uint32_t cap_len = req->a1 ? req->a1 : 0x00028000u;
+            if (cap_len > 0x000f0000u) cap_len = 0x000f0000u;
+            uint32_t res[16];
+            for (uint32_t i = 0u; i < 16u; i++) res[i] = 0u;
+            uint32_t status = 0u;
+            const uint32_t masks[2] = { 0x0cu, 0x03u };   /* chain masks: bit n = ANT n; 0x0c = ANT2+ANT3, 0x03 = ANT0+ANT1 */
+            for (uint32_t pi = 0u; pi < 2u; pi++) {
+                uint32_t st = 0u;
+                run_iq_capture_once(0x00103100u, cap_len, masks[pi], 2u, 40u, &st);   /* 0x00103100 = post-filter 30.72 MSPS tap; sf_count 2; 40 ms timeout */
+                res[2u + pi] = st;
+                /* scan-ant fix 12-09: a capture of sf_count 2 (2 ms, ~490 KB at 8 B per pair) is longer than cap_len, so the engine WRAPS the buffer and
+                 * run_iq_capture_once reports st|1 (bit 0 = wrapped). The buffer is then full of fresh data; AnalG3N's version takes valid = cap_len in
+                 * every case where st is not a clean mid-buffer pointer. Only "engine never wrote" (st below the buffer start) is a real failure. */
+                if ((st & ~1u) < IQ_DUMP_DST) { status = 0xe0000005u; continue; }   /* write pointer never reached the buffer: the capture did not start */
+                uint32_t valid = (st & 1u) ? cap_len : ((st - IQ_DUMP_DST) & ~15u);   /* wrapped: the whole buffer is valid */
+                if (valid > cap_len) valid = cap_len;
+                valid &= ~15u;
+                uint32_t nsamp = valid >> 4;
+                if (nsamp > 8192u) nsamp = 8192u;
+                res[pi] = nsamp;
+                if (nsamp == 0u) { status = 0xe0000005u; continue; }
+                const volatile uint32_t *p = (const volatile uint32_t *)(uintptr_t)IQ_DUMP_DST;
+                for (uint32_t c = 0u; c < 2u; c++) {
+                    int32_t si = 0, sq = 0;
+                    for (uint32_t k = 0u; k < nsamp; k++) { uint32_t w = p[4u * k + 2u + c]; si += (int16_t)(w & 0xffffu); sq += (int16_t)(w >> 16); }
+                    int32_t mi = si / (int32_t)nsamp, mq = sq / (int32_t)nsamp;
+                    uint32_t acc = 0u, accI = 0u, accQ = 0u, env = 0u;
+                    for (uint32_t k = 0u; k < nsamp; k++) {
+                        uint32_t w = p[4u * k + 2u + c];
+                        int32_t di = (int16_t)(w & 0xffffu) - mi, dq = (int16_t)(w >> 16) - mq;
+                        uint32_t ei = (uint32_t)(di * di), eq = (uint32_t)(dq * dq);
+                        acc += (ei + eq + 8u) >> 4;
+                        accI += (ei + 8u) >> 4; accQ += (eq + 8u) >> 4;
+                        env += (uint32_t)(di < 0 ? -di : di) + (uint32_t)(dq < 0 ? -dq : dq);
+                    }
+                    uint32_t m = (acc / nsamp) * 10000u + ((acc % nsamp) * 10000u) / nsamp;
+                    uint32_t rms = 4u * isqrt32(m);
+                    uint32_t cm = (rms >= 100u) ? (((env / nsamp) * 100000u) / (rms + 1u)) : 0u;
+                    while (accI >= 4096u || accQ >= 4096u) { accI >>= 1; accQ >>= 1; }   /* keep accI*1000000 inside 32 bits (4095*1e6 < 2^32) */
+                    uint32_t g = accQ ? isqrt32((accI * 1000000u) / accQ) : 0u;            /* sqrt(I.var/Q.var)*1000 */
+                    uint32_t ant = (pi == 0u ? 2u : 0u) + c;   /* pair 0x0c -> ANT2,ANT3; pair 0x03 -> ANT0,ANT1 */
+                    res[4u + ant * 3u + 0u] = rms; res[4u + ant * 3u + 1u] = cm; res[4u + ant * 3u + 2u] = g;
+                }
+            }
+            send_rsp(opened, CMD_ANT_SCAN, status, res, sizeof(res));
+            break;
+        }
+#endif
+#ifdef M7_AGWRITES
+        case CMD_AG_WRITES: {
+            /* a0 bit31 = log only (no write); else a0 = wanted mask (G1=1 G2=2 G3=4 B6=8), a1 = r25 (0 -> 0x16 stock), a2 = r21 (0 -> 0x7c stock); a3 = log page.
+             * Reply: 8 header words (mask|applied<<8, r25, r21, nlog, nover, info, shadow_skip|reapply<<8, n) + n entries of 4 words (addr, old, new, read-back). */
+            uint32_t st = 0u;
+            if (!(req->a0 & 0x80000000u)) {
+                if (req->a0 & ~0xfu) st = 0xe0000010u;
+                else ag_apply(req->a0, req->a1 ? (req->a1 & 0x7fu) : 0x16u, req->a2 ? req->a2 : 0x7cu);
+            }
+            ag_reply_page(opened, req->a3, st);
+            break;
+        }
+#endif
         case CMD_IQ_STREAM_I8: {
             run_iq_stream_i8(opened, req->a0, req->a1, req->a2, req->a3);
             break;

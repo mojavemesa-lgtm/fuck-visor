@@ -42,3 +42,10 @@ Odd starts to study: verdict=GOOD with windows>1 (late lock), UNSURE, lock betwe
 ## "Fixed" means
 Slow detections = 0 over 50 or more starts with the redo switched off (MODE=log), with signal present on every judged start (check the no-signal count).
 Then remove the redo; keep the log.
+
+
+## 2026-12-09 12:40 v2.3 = DEFAULT: early check + antenna SWITCH (still a BANDAID, cause unknown)
+Decision 12-09 12:39: EARLY=switch in tools/slowstart.conf, standard v2.3 (STANDARDS.md). Early ANT2 dump at +0.5 s; slow if g or 1/g > 1.12 OR circ >= 0.14 -> run on a clean ANT3, else ANT0, else normal redo. 50 starts: 12 slow, 11 caught live, 0 false switches, 0 misses with the circ rule. Cost: ANT3 is ~13 dB weaker; thresholds tuned on a close TX only. Cause still unknown (the ANT2 chain sometimes comes up sick); proper fix = find why. KEEP WATCHING the `early=` fields in /data/local/tmp/slowstart.log (`tools/slowstart_pull.sh --all`): switches that are not slow, slow starts with early=OK (misses), early=ERR. Undo: `cp bin/standards/v2.2/slowstart.conf tools/slowstart.conf && tools/swap_daemon.sh v2.2`. Trail: notes/antpick-smart-picker.md, notes/research/slowstart-switch-1209.md.
+
+## 2026-12-09 evening v2.4 = standard (live from 22:53): smart antenna picker on the goggles (still a BANDAID, cause unknown)
+What changed: the early check keeps working as in v2.3 but ANT0 now has its own limit (G0MAX=1.20; the v2.3 limit 1.12 would have refused a healthy ANT0 in 5 of 8 starts). The probe also showed one slow start the early check missed (ANT2 g 1.094, circ 0.092, both under the limit). So after the late judge the guard starts `tools/antpicker_g.sh` on the goggles (PICKER=on|watch|off in tools/slowstart.conf): when the lock stays low it scans all four antennas once and switches to a clean one; healthy pictures cost nothing. Log: /data/local/tmp/picker.log. Files: tools/slowstart_guard_v24.sh, tools/slowstart_early_v24.sh, tools/antpicker_g.sh; pinned copies bin/standards/v2.4/. Details and live result: notes/research/v2.4-install-1209.md. Undo: `cp bin/standards/v2.3/slowstart.conf tools/slowstart.conf && tools/swap_daemon.sh v2.3`.

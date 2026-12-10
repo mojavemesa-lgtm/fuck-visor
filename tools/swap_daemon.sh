@@ -1,6 +1,6 @@
 #!/bin/bash
 # usage: swap_daemon.sh [--onradio] fix3|fix4|...|fix9 ; swaps goggles daemon, re-runs bring-up, starts daemon at D7 5584
-# NOW DEFAULT ON (was opt-in) 2026-12-09: ODJI_L1C2=write tools/swap_daemon.sh --std fix30  -> bring-up checks 5 L1C2 words (0x7302a710/a798/a79c/a860/a890) and, only if ALL match fw1600 stock, applies the AnalG3N mute-lock (dead third gone, notes/analg3n-mutelock-live-1209.md). ODJI_L1C2=read = read+compare only. Env is passed through to sdr/s2_ap_bringup.py (OpenDJI tree, backup .bak-20261209-l1c2). Undo = ODJI_L1C2=read (or off).
+# NOW DEFAULT ON (was opt-in) 2026-12-09: ODJI_L1C2=write tools/swap_daemon.sh --std fix30  -> bring-up checks 5 L1C2 words (0x7302a710/a798/a79c/a860/a890) and, only if ALL match fw1600 stock, applies the AnalG3N mute-lock (dead third gone). ODJI_L1C2=read = read+compare only. Env is passed through to sdr/s2_ap_bringup.py (OpenDJI tree, backup .bak-20261209-l1c2). Undo = ODJI_L1C2=read (or off).
 #   NO ARGUMENTS = fix33b + ov hook + AMASK 0x04 since 2026-12-09 (25.5 fields/s; see line 13). Before that: NO ARGUMENTS = the STANDARD (since 2026-12-08 01:56): fix14 + set-gate 0 (~22 fps live vs fix11 ~11; fix11 has no set-gate, notes/radio-gate.md). Was (12-07 23:35): fix11 + on-radio hook + radio demod, presend 1, sleep 0, window 30,
 #   workers 2 (seemed smoother; locked frames 74% -> 87-89% vs workers 1, notes/fix11.md). Before: fix9 (22:42).
 #   --onradio : bring-up pushes the on-radio-demod hook blob (s2_ap_hook_g3.onradio.bin, needed for fix9 "set-demod radio").
@@ -11,7 +11,12 @@ set -e
 # start from the daemon's lock share, logs it on the goggles and (MODE=redo) repeats the start-up up to 3 times when it came up slow.
 # Off switches: SLOWSTART=off, or MODE=off in tools/slowstart.conf; detect-and-log-only: SLOWSTART=log or MODE=log. Not used for status, DRYRUN or the fake-ODJI tests.
 if [ -z "$SS_INNER" ] && [ "$1" != status ] && [ -z "$DRYRUN" ] && [ -z "$ODJI" ] && [ "${SLOWSTART:-$(sed -n 's/^MODE=//p' "$(dirname "$0")/slowstart.conf" 2>/dev/null | tail -1)}" != off ]; then
-  exec bash "$(dirname "$0")/slowstart_guard.sh" run "$0" "$@"
+  # 2026-12-09 v2.3: the early check + antenna switch is the DEFAULT: EARLY=switch in tools/slowstart.conf (off = v2.2 guard only). One-off override: SLOWSTART_EARLY=off|log|redo|switch.
+  SLOWSTART_EARLY=${SLOWSTART_EARLY-$(sed -n 's/^EARLY=//p' "$(dirname "$0")/slowstart.conf" 2>/dev/null | tail -1)}; export SLOWSTART_EARLY
+  GSH=slowstart_guard.sh; case "${SLOWSTART_EARLY:-off}" in log|redo|switch) GSH=slowstart_guard_v23.sh;; esac   # v23 = guard + early check; the pinned v2.2 guard stays untouched
+  # 2026-12-09 v2.4: guard v24 (= v23 + early_v24 + picker start) is used when the conf has a PICKER= line (or SLOWSTART_PICKER is set); the v2.3 conf has none, so a v2.3 restore runs the pinned v2.3 guard + early check unchanged
+  case "${SLOWSTART_EARLY:-off}" in log|redo|switch) if [ -n "$SLOWSTART_PICKER" ] || grep -q '^PICKER=' "$(dirname "$0")/slowstart.conf" 2>/dev/null; then GSH=slowstart_guard_v24.sh; fi;; esac
+  exec bash "$(dirname "$0")/$GSH" run "$0" "$@"
 fi
 # 2026-12-09 DRYRUN=1: offline check. adb, python3 (bring-up), cp, mv, sleep are replaced by functions that only PRINT "DRY ..." lines, so nothing
 # touches the goggles or the OpenDJI dir. Read-only commands (sha256sum, cmp, date) still run for real. Unset = no change in behaviour.
@@ -19,7 +24,7 @@ if [ -n "$DRYRUN" ] && [ "$DRYRUN" != 0 ]; then
   adb(){ echo "DRY adb $*"; }; python3(){ echo "DRY python3 $*"; }; cp(){ echo "DRY cp $*"; }; sleep(){ :; }
 fi
 # Credit: the L1C2 mute-lock words and the click despiker come from AnalG3N (LAP87/AnalG3N, MIT licence, codeberg.org/yi5/AnalG3N), see CREDITS.md.
-# DEFAULT 2026-12-09: ODJI_L1C2=write (5 L1C2 mute-lock words, bring-up reads them back; notes/analg3n-mutelock-defaults-1209.md).
+# DEFAULT 2026-12-09: ODJI_L1C2=write (5 L1C2 mute-lock words, bring-up reads them back;.
 # OPT-OUT: run with ODJI_L1C2=read (check only, stock words stay) or ODJI_L1C2=off (nothing), e.g. ODJI_L1C2=read tools/swap_daemon.sh --std fix32
 export ODJI_L1C2=${ODJI_L1C2-write}
 # 2026-12-09 STANDARDS: v1, v2, ... come from tools/standards.tsv (see STANDARDS.md). No argument = the newest (last) line; --old = v1.
@@ -123,6 +128,14 @@ if [ -n "$FAST" ]; then
   mark "bring-up start"
   ( set -o pipefail; cd "$ODJI" && python3 -u sdr/s2_ap_bringup.py $BR 2>&1 | stamp )
   mark "bring-up done"
+  # EARLY slow-start check (opt-in, off unless SLOWSTART_EARLY=log|redo; notes/research/slowstart-early-1209.md): one I/Q dump before the daemon starts; exit 4 = slow, redo (guard v23)
+  # SLOWSTART_EARLY=switch: on an early SLOW the check tries ANT3 then ANT0 and, if one is clean, the mask it wrote to SS_EARLY_AMASK_FILE replaces AM (notes/research/slowstart-switch-1209.md)
+  if [ "${SLOWSTART_EARLY:-off}" = log ] || [ "${SLOWSTART_EARLY:-off}" = redo ] || [ "${SLOWSTART_EARLY:-off}" = switch ]; then
+    [ -n "$SS_EARLY_AMASK_FILE" ] || SS_EARLY_AMASK_FILE=$(mktemp); export SS_EARLY_AMASK_FILE; : > "$SS_EARLY_AMASK_FILE"
+    erc=0; bash "$(dirname "$0")/${SS_EARLY_SCRIPT:-slowstart_early.sh}" "$SLOWSTART_EARLY"   # v2.4 guard sets SS_EARLY_SCRIPT=slowstart_early_v24.sh || erc=$?
+    SWM=$(cat "$SS_EARLY_AMASK_FILE" 2>/dev/null); [ -n "$SWM" ] && { mark "EARLY switch: antenna mask $AM -> $SWM"; AM=$SWM; }
+    [ $erc -eq 4 ] && { mark "EARLY says slow start: exit 4 before the daemon starts"; exit 4; }
+  fi
   # GUARD: ready-poll limit 100 x 0.1 s = 10 s (the old path waited a blind 3 s); prints NOTREADY and the old 3 s wait follows.
   R=$(adb shell 'd=/data/local/tmp/odji; [ -s $d/analog.cmd ] && mv $d/analog.cmd $d/analog.cmd.$(date +%Y%m%d-%H%M%S); touch $d/analog.cmd
     s0=$(stat -c "%i:%Y:%s" $d/analog.status 2>/dev/null)
