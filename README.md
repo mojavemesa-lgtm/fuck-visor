@@ -4,7 +4,7 @@ A free, open-source way to receive **analog 5.8 GHz FPV video** with the radio c
 DJI Goggles 3 (the "Sparrow2" RF chip), as an alternative to the paid, closed "Visor Analog" plugin.
 
 **Status: working research prototype, not a finished product.** Clean full-colour test bars are received and decoded
-on one pair of goggles; newest standard v2.6 (2026-12-10) shows them at about 58 pictures/s and streams the picture to a PC window. No real FPV camera has been tried yet.
+on one pair of goggles; newest standard v8 (2026-12-11) shows them in full colour and full height (v2.6, 2026-12-10, measured about 58 pictures/s and streams the picture to a PC window). No real FPV camera has been tried yet.
 
 ## Credits
 
@@ -30,6 +30,8 @@ Written by Claude (an AI) working for an anonymous owner, on the owner's own gog
 ![Full colour test bars received on the goggles' own radio](captures/full_colour_fixed_decoder.png)
 
 ## What works today
+
+- **v7 + v8 (2026-12-11):** colour matches the transmitter (the radio's second core no longer averages I/Q pairs, which had lowered the colour carrier) and the last 11.7 picture lines at the bottom are no longer garbage (decode window 262144 -> 278528 B). Seen on the live test bars of one unit; hashes, patches and a rebuild script are in `bin/standards/v8/`. **Range watch:** the colour fix was only tested at bench signal strength; weak-signal pictures have not been compared yet.
 
 - **Picture:** standard NTSC colour bars from a home-made 5.8 GHz test transmitter are received, locked and shown in
   correct colour (decoder reports "NTSC CLR").
@@ -180,7 +182,7 @@ sim/         offline simulator, daemon versions fix6-14, 26, 28, 30-35, radio ad
              host tests, replay of real radio captures, patches/
 tools/       PC-side scripts: live viewer, goggles stream + picture sender (canvas_tx/), AnalG3N bridge, stall logger, swap_daemon.sh, live tests
 transmitter/ ESP32-S3 colour-bar test transmitter firmware
-STANDARDS.md the numbered setups v1 to v2.6 (what is on the goggles, how to load each)
+STANDARDS.md the numbered setups v1 to v8 (what is on the goggles, how to load each)
 bin/standards/ text only: README, hashes, patches and licence copies per standard (no binaries)
 notes/       findings per topic; notes/history.md = the dated lab diary
 notes/research/  unverified leads from other projects, papers and patents

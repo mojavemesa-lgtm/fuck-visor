@@ -1,0 +1,487 @@
+diff --git a/sdr/s2_ap_hook.c b/sdr/s2_ap_hook.c
+index 8c78ec0..963fbbe 100644
+--- a/sdr/s2_ap_hook.c
++++ b/sdr/s2_ap_hook.c
+@@ -160,6 +160,14 @@ static uint8_t  g_rx_buf[2048];
+  * task or masking the detector both break cold DMA arms. Hidden instead by the gap filler (FM flag
+  * 8192): [5] gaps filled, [6] output bytes of the last fill, [7] measured ring rate (B / 2^20 DWT). */
+ static uint32_t g_diag[8 + 16 * 16] __attribute__((section(".bss.odji_diag")));
++/* test 8 counters, right behind g_diag (read: readmem <&g_t8> 40). Words:
++ * [0] magic 0x54390001 (test 9: 2-deep CP queue)  [1] loop passes  [2] epochs  [3] snaps at epoch start (nothing produced yet)
++ * [4] snaps mid-epoch  [5] DWT cycles the AP waited for the CP (flush + sync job)  [6] DWT cycles in the stream loop
++ * [7] longest gap between two CP submits (cycles)  [8] gaps > 1 ms  [9] gaps > 2 ms  [10] gaps > 4 ms
++ * [11] largest backlog at a snap (bytes)  [12] last submit cycle (0 = epoch start)  [13] largest start lag (bytes)
++ * [14] epochs that started with a lap  [15] CP jobs submitted */
++static uint32_t g_t8[16];
++#define T8_CYC (*(volatile uint32_t *)0xE0001004u)   /* DWT_CYCCNT, 624 MHz */
+ static uint8_t  g_stream_buf[65536]; /* 64 KiB TX packing buffer in former LK SRAM */
+ #define FM_FIELD_MAX_BYTES 327680u   /* 320 KiB = 21.33 ms @ 15.36 MSPS = full 288-line PAL / 240-line NTSC field */
+ static uint8_t  g_fm_field[FM_FIELD_MAX_BYTES];
+@@ -192,22 +200,52 @@ static uint8_t  g_cp_need_reseed;   /* 1 = force CP cold DC/envelope seed on nex
+ 
+ /* Start a CP job; returns its sequence number (0 = CP not ready). The control block belongs to the CP
+  * until cp_wait_job() returned for it. */
++/* test 9: job seq lives in block A (odd seq, CP_CTRL_ADDR) or block B (even seq, +CP_JOB_B_OFF); the CP runs the
++ * jobs strictly in order. Two jobs may be in flight; q->seq[0] is the oldest. */
++typedef struct { uint32_t seq[2]; uint32_t pub[2]; uint32_t n; } cp_q_t;
++
++static inline cp_ctrl_t *cp_job_blk(uint32_t seq)
++{
++    return (cp_ctrl_t *)(uintptr_t)(CP_CTRL_ADDR + ((seq & 1u) ? 0u : CP_JOB_B_OFF));
++}
++
++/* next job number: after the newest in-flight job, or after the last one the CP finished (q NULL or empty) */
++static inline uint32_t cp_next_seq(const cp_q_t *q)
++{
++    const cp_ctrl_t *cp = (const cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
++    uint32_t s = ((q && q->n) ? q->seq[q->n - 1u] : cp->done_seq) + 1u;
++    return s ? s : 1u;
++}
++
+ static __attribute__((noinline)) uint32_t cp_submit_job(
+-    uint32_t op, uint32_t flags, uint32_t src, uint32_t dst, uint32_t ns, uint32_t active_hint)
++    uint32_t op, uint32_t flags, uint32_t src, uint32_t dst, uint32_t ns, uint32_t active_hint,
++    uint32_t seq, uint32_t nseg)
+ {
+-    cp_ctrl_t *cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
+-    if (cp->cp_ready != CP_READY_MAGIC) return 0u;
+-    uint32_t seq = cp->done_seq + 1u;
+-    if (seq == 0u) seq = 1u;
++    cp_ctrl_t *const cp0 = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;   /* main block: ready/magic/req_seq/active_hint */
++    cp_ctrl_t *const cp  = cp_job_blk(seq);                        /* this job's block */
++    if (cp0->cp_ready != CP_READY_MAGIC) return 0u;
++    {
++        const uint32_t t8n = T8_CYC;
++        if (g_t8[12]) {
++            const uint32_t gp = t8n - g_t8[12];
++            if (gp > g_t8[7]) g_t8[7] = gp;
++            if (gp > 624000u) g_t8[8]++;      /* 624000 cycles = 1 ms */
++            if (gp > 1248000u) g_t8[9]++;     /* 2 ms */
++            if (gp > 2496000u) g_t8[10]++;    /* 4 ms */
++        }
++        g_t8[12] = t8n ? t8n : 1u;
++        g_t8[15]++;
++    }
+     cp->op          = op;
+     cp->flags       = flags;
+     cp->src_addr    = src;
+     cp->dst_addr    = dst;
+     cp->n_samps     = ns;
+-    cp->active_hint = active_hint;
+-    cp->magic       = CP_CTRL_MAGIC;
++    cp->n_seg       = nseg;
++    cp0->active_hint = active_hint;
++    cp0->magic       = CP_CTRL_MAGIC;
+     __asm__ volatile("dsb sy\n\t" ::: "memory");
+-    cp->req_seq     = seq;
++    cp0->req_seq     = seq;
+     return seq;
+ }
+ 
+@@ -215,7 +253,7 @@ static __attribute__((noinline)) int cp_wait_job(uint32_t seq, uint32_t *out_ma)
+ {
+     cp_ctrl_t *cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
+     uint32_t t0 = XTASK_GET_TICK();
+-    while (cp->done_seq != seq) {
++    while ((int32_t)(cp->done_seq - seq) < 0) {   /* test 9: done_seq may already be past seq */
+         uint32_t dt = XTASK_GET_TICK() - t0;
+         if (dt > 60u) return 0;
+         if (dt >= 2u) VTASK_DELAY(1);
+@@ -229,8 +267,11 @@ static __attribute__((noinline)) int cp_exec_job(
+     uint32_t op, uint32_t flags, uint32_t src, uint32_t dst,
+     uint32_t ns, uint32_t active_hint, uint32_t *out_ma)
+ {
+-    const uint32_t seq = cp_submit_job(op, flags, src, dst, ns, active_hint);
+-    return seq ? cp_wait_job(seq, out_ma) : 0;
++    const uint32_t seq = cp_submit_job(op, flags, src, dst, ns, active_hint, cp_next_seq(NULL), 0u);
++    const uint32_t t8w = T8_CYC;
++    const int t8ok = seq ? cp_wait_job(seq, out_ma) : 0;
++    g_t8[5] += T8_CYC - t8w;
++    return t8ok;
+ }
+ 
+ static inline void cp_idle_hint(void)
+@@ -1786,21 +1827,43 @@ stop:
+ /* dc_fit pipeline: the AP fits chunk N+1 while the CP demodulates chunk N (the CP alone uses ~87 % of
+  * real time, the serial fit pushed it past). A TX slot the CP job writes is published (g_tx_wr) only
+  * once that job is done. Waits for the job in flight and publishes; 0 = the CP job failed. */
+-static int cp_pipe_flush(uint32_t *io_inflight, uint32_t *io_pub, uint32_t *io_ma)
++static int cp_pipe_flush(cp_q_t *q, uint32_t *io_ma, uint32_t keep)
+ {
+-    if (!*io_inflight) return 1;
+-    uint32_t ma = *io_ma;
+-    const int ok = cp_wait_job(*io_inflight, &ma);
+-    *io_inflight = 0u;
+-    if (ok) *io_ma = ma;
+-    if (*io_pub) {
+-        __asm__ volatile("dmb sy\n\t" ::: "memory");
+-        g_tx_wr = *io_pub;
+-        *io_pub = 0u;
++    int ok = 1;
++    while (q->n > keep) {
++        uint32_t ma = *io_ma;
++        const uint32_t t8w = T8_CYC;
++        const int r = cp_wait_job(q->seq[0], &ma);
++        g_t8[5] += T8_CYC - t8w;
++        uint32_t pub = q->pub[0];
++        if (r) {
++            *io_ma = ma;
++            q->seq[0] = q->seq[1]; q->pub[0] = q->pub[1];
++            q->seq[1] = 0u;        q->pub[1] = 0u;
++            q->n--;
++        } else {   /* the CP did not answer: drop every record, publish what is written, report failure */
++            ok = 0;
++            if (q->pub[1]) pub = q->pub[1];
++            q->seq[0] = q->seq[1] = 0u; q->pub[0] = q->pub[1] = 0u; q->n = 0u;
++        }
++        if (pub) {
++            __asm__ volatile("dmb sy\n\t" ::: "memory");
++            g_tx_wr = pub;   /* jobs finish in order, so g_tx_wr only grows */
++        }
++        if (!ok) break;
+     }
+     return ok;
+ }
++
++/* publish the jobs the CP has already finished (oldest first); never waits */
++static void cp_pipe_poll(cp_q_t *q, uint32_t *io_ma)
++{
++    const cp_ctrl_t *cp = (const cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
++    while (q->n && (int32_t)(cp->done_seq - q->seq[0]) >= 0) (void)cp_pipe_flush(q, io_ma, q->n - 1u);
++}
+ #endif
++/* test 6: marker samples still owed at the end of the last epoch (BSS, zero at load) */
++static uint32_t g_fill_carry;
+ static uint32_t g_rate_q20;          /* gap filler: ring bytes per 2^20 DWT cycles (EMA over streams) */
+ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_out_bytes, uint32_t ant_sel,
+                             uint32_t bw_code, uint32_t flags)
+@@ -1860,8 +1923,8 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+     dcf_reset(&dcf_a);
+     dcf_reset(&dcf_b);
+     cp_ctrl_t *const cpc = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
+-    uint32_t cp_inflight = 0u;   /* seq of the CP job in flight (dc_fit pipeline), 0 = none */
+-    uint32_t cp_pub      = 0u;   /* g_tx_wr to publish once it is done, 0 = nothing */
++    cp_q_t   cpq;   /* up to 2 CP jobs in flight (dc_fit pipeline), oldest first; pub = g_tx_wr to publish when done */
++    cpq.seq[0] = cpq.seq[1] = 0u; cpq.pub[0] = cpq.pub[1] = 0u; cpq.n = 0u;   /* field-wise: a brace init pulls in memset (no libc here) */
+     uint32_t stg[CP_MAX_SEG][3]; /* next job's DC segments, staged while the CP still reads seg[] */
+ #endif
+     int      dc_seeded   = 0;
+@@ -1938,12 +2001,17 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+         dma_total = (prev_wr >= rd_off) ? (prev_wr - rd_off) : 0u;
+ #ifdef TARGET_G3_1400
+         if (use_cp) {
++            uint32_t rst_ma = 0u;   /* test 9 design: the epoch-start RESET job needs every queued job done first */
++            (void)cp_pipe_flush(&cpq, &rst_ma, 0u);
+             (void)cp_exec_job(CP_OP_RESET_STATE, 0u, 0u, 0u, 0u, 1u, NULL);
+             g_cp_need_reseed = 1u;
+         }
+ #endif
+     }
+ 
++    g_t8[0] = 0x54390001u; g_t8[2]++; g_t8[12] = 0u;
++    if (start_lag_b > g_t8[13]) g_t8[13] = start_lag_b;
++    if (overruns) g_t8[14]++;
+     uint32_t produced   = 0u;
+     uint32_t max_avail  = (prev_wr >= rd_off) ? (prev_wr - rd_off) : (ring_len - rd_off + prev_wr);
+     uint32_t stalls     = 0u;
+@@ -2041,12 +2109,20 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+     const uint32_t cyc0         = DWT_CYCCNT_REG;
+     uint32_t last_adv_c = cyc0, flow_bytes = 0u, flow_cyc = 0u;
+     uint32_t fill_pending = 0u, fill_at_total = 0u;
++    if (gap_fill && g_fill_carry && g_fill_carry <= (fill_nom << 1)) {
++        /* emit the part of the last epoch's marker that did not fit, first, at the read head (= epoch join) */
++        fill_pending = g_fill_carry;
++        fill_at_total = dma_total - ((prev_wr >= rd_off) ? (prev_wr - rd_off) : (ring_len - rd_off + prev_wr));
++    }
++    g_fill_carry = 0u;
+     int32_t  off_env = 0;
+     int      off_env_ok = 0;
++    const uint32_t t8_c0 = T8_CYC;
+     while (produced < total_out_bytes) {
++        g_t8[1]++;
+ #ifdef TARGET_G3_1400
+         /* publish a finished CP job's slot right away (also while waiting for samples) */
+-        if (cp_inflight && cpc->done_seq == cp_inflight) (void)cp_pipe_flush(&cp_inflight, &cp_pub, &live_mean_abs);
++        cp_pipe_poll(&cpq, &live_mean_abs);
+ #endif
+         if (!dma_frozen) {
+             uint32_t ctl_now = REG32(L1C_RXDFE_DUMP_CTL + 0x00u);
+@@ -2077,12 +2153,28 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+                              * stall longer than one ring lap (5-10 ms) also shows up here as a deficit. */
+                             const int is_seize = (miss_out > fill_nom - fill_nom / 30u &&
+                                                   miss_out < fill_nom + fill_nom / 30u) ? 1 : 0;
++                            /* Ring lap: the reader came back after more than one ring (10.3 ms) and the modulo avail lost
++                             * exactly one ring of samples at the read head. GUARD: only a deficit within +-3 % of ONE ring
++                             * is marked (two laps in one stall are not); anything else stays unmarked as before. */
++                            const uint32_t ring_samps = ring_len >> samp_shift;   /* ring size in input samples (158208 for CP) */
++                            const uint32_t ring_nom   = decim2_bw ? (ring_samps >> 1) : (use_cp ? ring_samps : ((ring_samps / 3u) << 1));
++                            const int is_lap = (miss_out > ring_nom - ring_nom / 30u &&
++                                                miss_out < ring_nom + ring_nom / 30u) ? 1 : 0;
+                             if (gap_fill && is_seize && fill_nom < (total_out_bytes >> 1)) {
+                                 miss_out = fill_nom;
+                                 if (!fill_pending) fill_at_total = dma_total - delta;
+                                 fill_pending += miss_out;
+                                 g_diag[5]++;
+                                 g_diag[6] = miss_out;
++                            } else if (gap_fill && is_lap && ring_nom < (total_out_bytes >> 1)) {
++                                miss_out = ring_nom;
++                                if (!fill_pending) {   /* stream position of the read head now (same formula as avail below) */
++                                    fill_at_total = dma_total - ((prev_wr >= rd_off) ? (prev_wr - rd_off)
++                                                                                     : (ring_len - rd_off + prev_wr));
++                                }
++                                fill_pending += miss_out;
++                                g_diag[5]++;
++                                g_diag[6] = miss_out;
+                             }
+                         }
+                         off_env = off;
+@@ -2127,6 +2219,15 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+         if (!dma_frozen && avail > (ring_len - (32768u << samp_shift))) {
+             /* Exact 6.0000 ms (dup2=0) / 3.0000 ms (dup2=1) 737,280 B overrun snap! */
+             overruns++;
++            if (produced == 0u) g_t8[3]++; else g_t8[4]++;
++            if (avail > g_t8[11]) g_t8[11] = avail;
++            if (gap_fill && fill_nom < (total_out_bytes >> 1)) {
++                /* Mark the skipped 6.000 ms (737,280 B = fill_nom output samples) as a marker run at the old read head,
++                 * so the daemon sees a real-time-correct hole. If a marker is already pending it keeps its earlier
++                 * position and just grows (GUARD: position error then up to the distance between the two losses). */
++                if (!fill_pending) fill_at_total = dma_total - avail;   /* stream position of the read head before the skip */
++                fill_pending += fill_nom;
++            }
+             rd_off += 737280u;
+             if (rd_off >= ring_len) rd_off -= ring_len;
+             avail -= 737280u;
+@@ -2150,7 +2251,7 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+         if (fill_n) {
+             /* no ring read this pass */
+ #ifdef TARGET_G3_1400
+-        } else if (cp_inflight && !dma_frozen && !capped && avail_samps < 4096u && avail_samps < rem_samps) {
++        } else if (cpq.n && !dma_frozen && !capped && avail_samps < 4096u && avail_samps < rem_samps) {
+             /* dc_fit pipeline: the CP is busy, let the next job grow to >= half a slot instead of queueing
+              * a small one (each CP job has a fixed cost, and the CP alone runs at ~87 % of real time) */
+             if (XTASK_GET_TICK() - last_yield_tick >= 25u) {
+@@ -2182,12 +2283,12 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+         if (fill_n) {
+ #ifdef TARGET_G3_1400
+             /* the fill may complete a slot: the CP job before it must be published first */
+-            if (!cp_pipe_flush(&cp_inflight, &cp_pub, &live_mean_abs)) { dma_frozen = 1; break; }
++            if (!cp_pipe_flush(&cpq, &live_mean_abs, 0u)) { dma_frozen = 1; break; }
+ #endif
+             if (fill_n > rem_out) fill_n = rem_out;
+             if (fill_n > tx_target - tx_fill) fill_n = tx_target - tx_fill;
+             fill_n &= ~3u;
+-            if (fill_n == 0u) { fill_pending = 0u; continue; }
++            if (fill_n == 0u) { continue; }   /* test 6: keep the owed marker (was: dropped) */
+         } else {
+         take = avail_samps;
+         if (take > rem_samps) take = rem_samps;
+@@ -2258,26 +2359,28 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+                     off += len;
+                 }
+                 const uint32_t fc = DWT_CYCCNT_REG - fit_c0;
+-                /* the previous job must be done before its control block is reused */
+-                if (!cp_pipe_flush(&cp_inflight, &cp_pub, &live_mean_abs)) { dma_frozen = 1; break; }
++                /* the job two back (same block) must be done before its block is reused: with 2 in flight
++                 * wait for the oldest only */
++                if (!cp_pipe_flush(&cpq, &live_mean_abs, 1u)) { dma_frozen = 1; break; }
++                const uint32_t jseq = cp_next_seq(&cpq);
++                cp_ctrl_t *const jb = cp_job_blk(jseq);
+                 for (uint32_t i = 0u; i < ns; i++) {
+-                    cpc->seg[i][0] = stg[i][0];
+-                    cpc->seg[i][1] = stg[i][1];
+-                    cpc->seg[i][2] = stg[i][2];
++                    jb->seg[i][0] = stg[i][0];
++                    jb->seg[i][1] = stg[i][1];
++                    jb->seg[i][2] = stg[i][2];
+                 }
+                 const uint32_t ma = fm_ma_ab[0], mb = dual_mrc ? fm_ma_ab[1] : 0u;
+-                cpc->seg_ma = ((ma > 0xffffu ? 0xffffu : ma) << 16) | (mb > 0xffffu ? 0xffffu : mb);
+-                cpc->n_seg  = ns;
++                jb->seg_ma = ((ma > 0xffffu ? 0xffffu : ma) << 16) | (mb > 0xffffu ? 0xffffu : mb);
+                 cpc->param0 = fc;   /* DIAG (readmem 611ff074 8): AP fit cycles, last job / stream max */
+                 if (fc > cpc->param1 || produced == 0u) cpc->param1 = fc;
+-                cp_inflight = cp_submit_job(decim2_bw ? CP_OP_DEMOD_7M_BW : CP_OP_DEMOD_15M,
+-                                            cpf, (uint32_t)(uintptr_t)chunk_src,
+-                                            (uint32_t)(uintptr_t)out_ptr32, take, 1u);
+-                if (!cp_inflight) { dma_frozen = 1; break; }
++                if (!cp_submit_job(decim2_bw ? CP_OP_DEMOD_7M_BW : CP_OP_DEMOD_15M,
++                                   cpf, (uint32_t)(uintptr_t)chunk_src,
++                                   (uint32_t)(uintptr_t)out_ptr32, take, 1u, jseq, ns)) { dma_frozen = 1; break; }
++                cpq.seq[cpq.n] = jseq; cpq.pub[cpq.n] = 0u; cpq.n++;
+                 g_cp_need_reseed = 0u;
+             } else {
+                 uint32_t cp_ma = live_mean_abs;
+-                cpc->n_seg = 0u;   /* CP's own mean-based DC tracker, synchronous as before */
++                /* CP's own mean-based DC tracker (n_seg 0 is written by cp_submit_job), synchronous as before */
+                 if (!cp_exec_job(decim2_bw ? CP_OP_DEMOD_7M_BW : CP_OP_DEMOD_15M,
+                                  cpf, (uint32_t)(uintptr_t)chunk_src,
+                                  (uint32_t)(uintptr_t)out_ptr32, take, 1u, &cp_ma)) {
+@@ -2310,7 +2413,7 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+             __asm__ volatile("dmb sy\n\t" ::: "memory");
+             tx_slot_seq++;
+ #ifdef TARGET_G3_1400
+-            if (cp_inflight) cp_pub = tx_slot_seq;   /* published once the CP job is done */
++            if (cpq.n) cpq.pub[cpq.n - 1u] = tx_slot_seq;   /* the newest job wrote its last bytes: published once it is done */
+             else
+ #endif
+             g_tx_wr = tx_slot_seq;
+@@ -2330,9 +2433,11 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+         }
+     }
+ 
++    g_fill_carry = dma_frozen ? 0u : fill_pending;   /* test 6: owed marker samples go to the next epoch */
++
+ #ifdef TARGET_G3_1400
+     /* the last CP job: its output must be in place before the tail / the next stream touches the slots */
+-    if (!cp_pipe_flush(&cp_inflight, &cp_pub, &live_mean_abs)) dma_frozen = 1;
++    if (!cp_pipe_flush(&cpq, &live_mean_abs, 0u)) dma_frozen = 1;
+ #endif
+     {   /* measured ring rate (bytes per 2^20 DWT cycles), 32-bit only: q = B / (C >> 8), then the fraction */
+         const uint32_t c8 = flow_cyc >> 8;
+@@ -2346,6 +2451,7 @@ static __attribute__((noinline)) void run_iq_field_fm(void *dev, uint32_t total_
+         }
+     }
+     g_last_stream_overruns = overruns;
++    g_t8[6] += T8_CYC - t8_c0;
+     if (!g_tx_err && (tx_fill > 0u || produced < total_out_bytes)) {
+         if (tx_fill > 0u) {
+             uint32_t slot = tx_slot_seq & TX_RING_MASK;
+diff --git a/sdr/s2_cp_hook.c b/sdr/s2_cp_hook.c
+index 519a919..3d794d2 100644
+--- a/sdr/s2_cp_hook.c
++++ b/sdr/s2_cp_hook.c
+@@ -405,14 +405,8 @@ static __attribute__((naked, noinline)) void cp_demod_asm(
+         "ldmia   r0!, {r3, r4, r5, r6, r7, r8, r9, r10}\n\t" /* a0=r3,b0=r4, a1=r5,b1=r6, a2=r7,b2=r8, a3=r9,b3=r10 */
+         "ldr     r2,  [sp, #28]\n\t"
+         "shsub16 r3, r3, r2\n\t" "shsub16 r5, r5, r2\n\t" "shsub16 r7, r7, r2\n\t" "shsub16 r9, r9, r2\n\t"
+-        /* In-place backwards [1,1]/2 Complex IF Pre-Filter on A (-3.01 dB pre-detect RF noise!) */
+-        "ldr     r14, [sp, #36]\n\t" "str r9, [sp, #36]\n\t"
+-        "shadd16 r9, r9, r7\n\t" "shadd16 r7, r7, r5\n\t" "shadd16 r5, r5, r3\n\t" "shadd16 r3, r3, r14\n\t"
+         "ldr     r2,  [sp, #32]\n\t"
+         "shsub16 r4, r4, r2\n\t" "shsub16 r6, r6, r2\n\t" "shsub16 r8, r8, r2\n\t" "shsub16 r10, r10, r2\n\t"
+-        /* In-place backwards [1,1]/2 Complex IF Pre-Filter on B (0 for 1-ant!) */
+-        "ldr     r14, [sp, #40]\n\t" "str r10, [sp, #40]\n\t"
+-        "shadd16 r10, r10, r8\n\t" "shadd16 r8, r8, r6\n\t" "shadd16 r6, r6, r4\n\t" "shadd16 r4, r4, r14\n\t"
+         /* s0 */
+         "ldr     r14, [sp, #12]\n\t"
+         "smuad   r2,  r3,  r14\n\t" "smusdx r12, r14, r3\n\t"
+@@ -450,11 +444,7 @@ static __attribute__((naked, noinline)) void cp_demod_asm(
+         "30:\n\t"
+         "ldmia   r0!, {r3, r4, r5, r6, r7, r8, r9, r10}\n\t" /* a0=r3,b0=r6, a1=r7,b1=r10 */
+         "ldr     r2,  [sp, #28]\n\t" "shsub16 r3, r3, r2\n\t" "shsub16 r7, r7, r2\n\t"
+-        "ldr     r14, [sp, #36]\n\t" "str r7, [sp, #36]\n\t"
+-        "shadd16 r7, r7, r3\n\t" "shadd16 r3, r3, r14\n\t"
+         "ldr     r2,  [sp, #32]\n\t" "shsub16 r6, r6, r2\n\t" "shsub16 r10, r10, r2\n\t"
+-        "ldr     r14, [sp, #40]\n\t" "str r10, [sp, #40]\n\t"
+-        "shadd16 r10, r10, r6\n\t" "shadd16 r6, r6, r14\n\t"
+         "ldr     r14, [sp, #12]\n\t"
+         "smuad   r2,  r3,  r14\n\t" "smusdx r12, r14, r3\n\t"
+         "ldr     r14, [sp, #24]\n\t"
+@@ -592,26 +582,6 @@ static __attribute__((noinline)) uint32_t cp_demod_block(
+     return bw_decim2 ? (n_samps >> 1) : n_samps;
+ }
+ 
+-static __attribute__((noinline)) void cp_run_bench(cp_ctrl_t *c)
+-{
+-    static const uint8_t bf[5] = {
+-        CP_FLG_CLICK_BLANK,
+-        CP_FLG_DUAL_MRC | CP_FLG_CLICK_BLANK,
+-        CP_FLG_DUAL_MRC | CP_FLG_DUP2 | CP_FLG_CLICK_BLANK,
+-        CP_FLG_DUAL_MRC | CP_FLG_CLICK_BLANK,
+-        CP_FLG_DUAL_MRC | CP_FLG_DUP2 | CP_FLG_CLICK_BLANK
+-    };
+-    const uint32_t *src = (const uint32_t *)(uintptr_t)(c->src_addr ? c->src_addr : 0x73280000u);
+-    void *dst = (void *)0x611e8000u;
+-    cp_reset_state();
+-    (void)cp_demod_block(src, dst, 256u, CP_FLG_DUAL_MRC | CP_FLG_SEED_DC, 0, NULL);
+-    for (uint32_t i = 0u; i < 5u; i++) {
+-        uint32_t t0 = REG32(DWT_CYCCNT);
+-        (void)cp_demod_block(src, dst, 4096u, bf[i], (i >= 3u) ? 1 : 0, NULL);
+-        c->bench[i] = REG32(DWT_CYCCNT) - t0;
+-    }
+-}
+-
+ __attribute__((section(".text.entry"), noreturn, used))
+ void cp_hook_idle(void)
+ {
+@@ -623,16 +593,11 @@ void cp_hook_idle(void)
+ 
+     cp_ctrl_t *c = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
+     c->cp_cpuid        = REG32(SCB_CPUID);
+-    c->cp_ccr          = REG32(SCB_CCR);
+-    c->cp_cacr         = REG32(SCB_CACR);
+-    c->cp_cpacr        = REG32(SCB_CPACR);
+-    c->cp_systick_load = REG32(SYST_RVR);
+     c->done_seq        = 0u;
+     c->last_cycles     = 0u;
+     c->out_nbytes      = 0u;
+     c->out_mean_abs    = 0u;
+     c->out_mrc_diag    = 0u;
+-    for (uint32_t i = 0u; i < 8u; i++) c->bench[i] = 0u;
+     c->cp_heartbeat    = 1u;
+     __asm__ volatile("dsb sy" ::: "memory");
+     c->cp_ready        = CP_READY_MAGIC;
+@@ -645,20 +610,23 @@ void cp_hook_idle(void)
+             uint32_t req = c->req_seq;
+             if (req != last_done) {
+                 __asm__ volatile("dmb sy" ::: "memory");
++                /* test 9: 2-deep queue. Job number nxt lives in block A (odd) or block B (even,
++                 * CP_JOB_B_OFF = 0x800 past the control block); jobs run strictly in order. */
++                const uint32_t nxt = last_done + 1u;
++                const cp_ctrl_t *j = (nxt & 1u) ? c
++                    : (const cp_ctrl_t *)(uintptr_t)(CP_CTRL_ADDR + CP_JOB_B_OFF);
+                 uint32_t t0 = REG32(DWT_CYCCNT);
+-                uint32_t op = c->op;
++                uint32_t op = j->op;
+                 uint32_t out_n = 0u;
+-                if (op == CP_OP_BENCH) {
+-                    cp_run_bench(c);
+-                } else if (op == CP_OP_RESET_STATE) {
++                if (op == CP_OP_RESET_STATE) {
+                     cp_reset_state();
+                 } else if (op == CP_OP_DEMOD_15M || op == CP_OP_DEMOD_7M_BW) {
+-                    const uint32_t *src = (const uint32_t *)(uintptr_t)c->src_addr;
+-                    void           *dst = (void *)(uintptr_t)c->dst_addr;
+-                    uint32_t        ns  = c->n_samps;
++                    const uint32_t *src = (const uint32_t *)(uintptr_t)j->src_addr;
++                    void           *dst = (void *)(uintptr_t)j->dst_addr;
++                    uint32_t        ns  = j->n_samps;
+                     if (src && dst && ns > 0u) {
+-                        out_n = cp_demod_block(src, dst, ns, c->flags,
+-                                               (op == CP_OP_DEMOD_7M_BW) ? 1 : 0, c);
++                        out_n = cp_demod_block(src, dst, ns, j->flags,
++                                               (op == CP_OP_DEMOD_7M_BW) ? 1 : 0, j);
+                     }
+                 }
+                 uint32_t t1 = REG32(DWT_CYCCNT);
+@@ -669,8 +637,8 @@ void cp_hook_idle(void)
+                 c->out_mrc_diag = ((g_st.ma_a & 0xffffu) << 16) | (g_st.ma_b & 0xffffu);
+                 c->cp_heartbeat++;
+                 __asm__ volatile("dsb sy" ::: "memory");
+-                last_done   = req;
+-                c->done_seq = req;
++                last_done   = nxt;
++                c->done_seq = nxt;
+                 idle_spins  = 0u;
+                 continue;
+             }
+diff --git a/sdr/s2_cp_offload.h b/sdr/s2_cp_offload.h
+index 06224bf..b02f9f4 100644
+--- a/sdr/s2_cp_offload.h
++++ b/sdr/s2_cp_offload.h
+@@ -23,6 +23,7 @@
+ #define CP_IDLE_BRANCH_WORD 0xb9f2f06au   /* b.w 0x6e500  */
+ 
+ #define CP_CTRL_ADDR        0x611ff000u
++#define CP_JOB_B_OFF        0x800u      /* test 9: second job block (even seq) at CP_CTRL_ADDR+0x800 */
+ #define CP_CTRL_MAGIC       0x31485043u   /* 'CPH1' — AP armed control block */
+ #define CP_READY_MAGIC      0x59445243u   /* 'CRDY' — CP hook booted & ready */
+ 
+@@ -84,6 +85,6 @@ typedef struct {
+ _Static_assert(offsetof(cp_ctrl_t, done_seq) == 0x1c, "cp_ctrl_t.done_seq offset");
+ _Static_assert(offsetof(cp_ctrl_t, magic)    == 0x50, "cp_ctrl_t.magic offset");
+ _Static_assert(offsetof(cp_ctrl_t, n_seg)    == 0x80, "cp_ctrl_t.n_seg offset");
+-_Static_assert(sizeof(cp_ctrl_t)             <= 0x1000, "cp_ctrl_t exceeds its 4 KiB page");
++_Static_assert(sizeof(cp_ctrl_t)             <= CP_JOB_B_OFF, "cp_ctrl_t must fit below the second job block");
+ 
+ #endif /* S2_CP_OFFLOAD_H */

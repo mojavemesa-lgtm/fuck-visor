@@ -1,0 +1,118 @@
+--- a/installer/payload/s2_rf_switch.sh
++++ b/installer/payload/s2_rf_switch.sh
+@@ -9,7 +9,7 @@
+ #   /system/bin/sh /data/local/tmp/odji/s2_rf_switch.sh revert
+ #   /system/bin/sh /data/local/tmp/odji/s2_rf_switch.sh status
+ #
+-# Writes live popup progress to /tmp/odji-rf-popup.txt (STATE|PCT|LINE1|LINE2)
++# Writes live popup progress to /data/local/tmp/odji/tmp-rf-popup.txt (STATE|PCT|LINE1|LINE2)
+ # which mod_sdr_view.so renders as a centered modal overlay inside dji_glasses.
+ #
+ # STRICTLY RECEIVE ONLY. 100% volatile RAM only — cancelling out or rebooting
+@@ -27,10 +27,10 @@
+ else
+     USB3_CTL="/data/local/tmp/s2_usb3_ctl"
+ fi
+-POPUP_FILE="/tmp/odji-rf-popup.txt"
+-POPUP_TMP="/tmp/odji-rf-popup.tmp"
+-UART_LOG="/tmp/odji-lk-uart.log"
+-LOCK_DIR="/tmp/odji-rf-switch.lock"
++POPUP_FILE="/data/local/tmp/odji/tmp-rf-popup.txt"
++POPUP_TMP="/data/local/tmp/odji/tmp-rf-popup.tmp"
++UART_LOG="/data/local/tmp/odji/tmp-lk-uart.log"
++LOCK_DIR="/data/local/tmp/odji/tmp-rf-switch.lock"
+ LOG_FILE="$ODJI_DIR/rf-switch.log"
+ 
+ UART_PID=""
+@@ -162,7 +162,7 @@
+ }
+ 
+ do_hw_revert() {
+-    rm -f /tmp/odji-sdr-canvas.bin /tmp/odji-sdr-canvas.tmp 2>/dev/null || true
++    rm -f /data/local/tmp/odji/tmp-sdr-canvas.bin /data/local/tmp/odji/tmp-sdr-canvas.tmp 2>/dev/null || true
+     setprop dji.sdrs_agent_service 0 2>/dev/null || true
+     usleep 400000 2>/dev/null || sleep 1
+     pulse_gpio0_reset || true
+@@ -194,7 +194,7 @@
+     acquire_lock || return 1
+     log_msg "=== REVERT to stock DJI O4 digital RF ==="
+     popup_set "REVERT" "20" "REVERTING TO STOCK DIGITAL RF..." "STOPPING ANALOG RECEIVER"
+-    rm -f /tmp/odji-sdr-canvas.bin /tmp/odji-sdr-canvas.tmp 2>/dev/null || true
++    rm -f /data/local/tmp/odji/tmp-sdr-canvas.bin /data/local/tmp/odji/tmp-sdr-canvas.tmp 2>/dev/null || true
+     setprop dji.sdrs_agent_service 0 2>/dev/null || true
+     usleep 400000 2>/dev/null || sleep 1
+ 
+@@ -316,35 +316,21 @@
+     lk_sync_prompt || { fail_and_revert "LK UART prompt sync failed"; return 1; }
+     lk_send_cmd "mb 0x6110bcc9 0x57" 200000 >/dev/null
+ 
+-    # Stage all 12 stock images into volatile Sparrow2 RAM.
+-    # On Goggles 3, DJI hardlinks /vendor/modem_firmware/sparrow2/*.img to whichever
+-    # aircraft the user last selected (O4 Lite, O4 Pro, Avata 2, O3, Neo, etc.), each
+-    # with different ap/cp/l1c layouts. Always stage our verified za530_lite set for
+-    # volatile Analog RX when present; reverting to digital still boots the user's
+-    # active aircraft from /vendor/modem_firmware/sparrow2/ untouched.
+-    MODEM_DIR="/vendor/modem_firmware/sparrow2"
+-    MODEM_SET="$MODEM_DIR"
+-    if [ "$prod" = "e3t_zv902" ] && \
+-       [ -f "$MODEM_DIR/za530_lite/ap.img" ] && \
+-       [ -f "$MODEM_DIR/za530_lite/l1c.img" ] && \
+-       [ -f "$MODEM_DIR/za530_lite/cp.img" ]; then
+-        MODEM_SET="$MODEM_DIR/za530_lite"
+-    fi
+-    log_msg "modem_set=$MODEM_SET"
++    # Stage all 12 stock images into volatile Sparrow2 RAM
+     stage_idx=0
+     for spec in \
+-        "modem-pub_key:$MODEM_DIR/bootarea.img" \
+-        "modem-sparrow-scp:$MODEM_SET/scp.img" \
++        "modem-pub_key:/vendor/modem_firmware/sparrow2/bootarea.img" \
++        "modem-sparrow-scp:/vendor/modem_firmware/sparrow2/scp.img" \
+         "modem-sparrow-info:/cali/sdr/nvram/share_info.bin" \
+         "modem-sparrow-amt:/cali/sdr/nvram/amt.bin" \
+-        "modem-sparrow-pwr:$MODEM_SET/pwr.bin" \
++        "modem-sparrow-pwr:/vendor/modem_firmware/sparrow2/pwr.bin" \
+         "modem-sparrow-cpnvram:/cali/sdr/nvram/cp_nvram.bin" \
+         "modem-sparrow-rfnvram:/cali/sdr/nvram/rf_nvram.bin" \
+-        "modem-sparrow-ipc:$MODEM_SET/ipc.bin" \
+-        "modem-sparrow-dsp:$MODEM_SET/dsp.img" \
+-        "modem-sparrow-l1c:$MODEM_SET/l1c.img" \
+-        "modem-sparrow-cp:$MODEM_SET/cp.img" \
+-        "modem-sparrow-ap:$MODEM_SET/ap.img"
++        "modem-sparrow-ipc:/vendor/modem_firmware/sparrow2/ipc.bin" \
++        "modem-sparrow-dsp:/vendor/modem_firmware/sparrow2/dsp.img" \
++        "modem-sparrow-l1c:/vendor/modem_firmware/sparrow2/l1c.img" \
++        "modem-sparrow-cp:/vendor/modem_firmware/sparrow2/cp.img" \
++        "modem-sparrow-ap:/vendor/modem_firmware/sparrow2/ap.img"
+     do
+         stage_idx=$((stage_idx + 1))
+         part="${spec%%:*}"
+@@ -402,15 +388,14 @@
+                 lk_send_cmd "mw 0x7302a890 0xd10fa00e" 60000 >/dev/null
+                 log_msg "L1C2 continuous 5.8 GHz RX lock applied (rx_state=2 100%)"
+             fi
+-            # Suppress L1C2 -> Eagle DSP O4 preamble-search IPC (0x730572e4: bl 0x73062822 -> nop; nop).
+-            # Prevents Eagle DSP false-triggering on strong analog VTX / 5 GHz WiFi signals and
+-            # seizing the RX front-end for 6 ms (PBCH / 2x CCH0 + 1x SCH0), while keeping L1C
+-            # 1 ms tick, RXDFE, and all cold DMA arms 100% intact.
+             pre_dspipc="$(lk_send_cmd "dw 0x730572e4 1" 150000)"
+-            if printf '%s' "$pre_dspipc" | grep -qi "fa9df00b"; then
++            if printf "%s" "$pre_dspipc" | grep -qi "fa9df00b"; then
+                 lk_send_cmd "mw 0x730572e4 0xbf00bf00" 60000 >/dev/null
+                 log_msg "L1C2 Eagle DSP preamble-search IPC suppressed (zero 6ms RX seizes)"
++            else
++                log_msg "L1C2 DSP-IPC patch SKIPPED: guard word not found: $pre_dspipc"
+             fi
++            # --- test 1: v9.2 CP offload block (verbatim from AnalG3N 995f23b s2_rf_switch.sh 414-444); one-word L1C2 patch above is kept ---
+             # Load volatile Sparrow2 CP (624 MHz Cortex-M7 r1p2) 15.36 MSPS DSP offload hook into
+             # zero-wait-state CP ITCM (0x7006e500..0x7006ffff, 6,912 B free past cp.bin end @ 0x6e490)!
+             CP_BIN="$VENDOR_ODJI/s2_cp_hook_g3.bin"
+@@ -463,7 +448,7 @@
+         lk_send_cmd "mb $addr 0x06" 60000 >/dev/null
+     done
+ 
+-    DIE_PROBE_ALLOW_SEND=1 "$DIE_PROBE" "$lk_node" fbflash modem-sparrow-dsp "$MODEM_SET/dsp.img" >/dev/null 2>&1 || true
++    DIE_PROBE_ALLOW_SEND=1 "$DIE_PROBE" "$lk_node" fbflash modem-sparrow-dsp /vendor/modem_firmware/sparrow2/dsp.img >/dev/null 2>&1 || true
+     sleep 2
+     stop_uart_reader
+ 

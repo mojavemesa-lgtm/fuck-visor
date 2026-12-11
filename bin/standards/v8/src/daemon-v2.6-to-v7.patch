@@ -1,0 +1,838 @@
+diff --git a/sdr/fm_cvbs_demod.c b/sdr/fm_cvbs_demod.c
+index 06cdbe4..d96470a 100644
+--- a/sdr/fm_cvbs_demod.c
++++ b/sdr/fm_cvbs_demod.c
+@@ -1911,7 +1911,11 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void
+         const float ba = c->line_locked[m] ? (0.75f * c->blank_avg[m] + 0.25f * c->frame_blank) : c->frame_blank;
+         const float f_act0 = edge_t + c->act_start_off;
+ 
+-        const int w_pad = (c->fs < 12000000.0f && c->fs >= 9000000.0f) ? 10 : 8;
++        /* test 13: Lanczos fractional-delay resampler for 9..20 MSPS (was 9..12 only: 15.36 MSPS used plain linear
++         * interpolation = ~0.83x at 3.58 MHz). The 64-phase tables are in input-sample units (offset j-3-frac / j-5-frac),
++         * so they hold for any fs; only the window padding scales with px_step (1.26 samples/px at 15.36 MSPS).
++         * Window pad 12 at >=12 MSPS keeps fpos1 + 0.02 < w_len - 7 (needs pad >= 10 at px_step 1.26) and fpos0 >= 5. */
++        const int w_pad = (c->fs < 12000000.0f && c->fs >= 9000000.0f) ? 10 : ((c->fs >= 12000000.0f && c->fs < 20000000.0f) ? 12 : 8);
+         int w_start = (int)f_act0 - w_pad;
+         int w_end   = (int)(f_act0 + c->act_dur) + w_pad;
+         if (w_start < 5) w_start = 5;
+@@ -2113,7 +2117,7 @@ static void tbc_render_slice(int rel_y_start, int rel_y_end, int slice_id, void
+             const float hp_1 = 1.0f - hp_f;
+             const float fpos0 = f_act0_rel - 2.0f * c->px_step;
+             const float fpos1 = fpos0 + (float)(CVBS_OUT_W + 4) * c->px_step;
+-            if (c->fs < 12000000.0f && c->fs >= 9000000.0f &&
++            if (c->fs < 20000000.0f && c->fs >= 9000000.0f &&
+                 fpos0 >= 5.0f && fpos1 + 0.02f < (float)(w_len - 7)) {
+                 uint32_t pos_q16 = (uint32_t)(fpos0 * 65536.0f);
+                 const uint32_t step_q16 = (uint32_t)(c->px_step * 65536.0f + 0.5f);
+@@ -2806,6 +2810,13 @@ static void tbc_analyze_slice(int m0, int m1, int slice_id, void *vctx)
+ /* Decode and render one phase-contiguous TBC segment (or sub-field active band [y_lo..y_hi))
+  * with its OWN coherent color burst lock. Reuses seg->duty[] (0 redundant duty scans!) and
+  * runs edge snap + burst demod in parallel across all cores! */
++/* Line starting at sample ls touches the gap-fill hole (with 2 lines before / 1 after). AnalG3N v9.2 */
++static inline int tbc_line_in_hole(const fm_cvbs_demod_t *d, double ls, double L)
++{
++    return (d->hole_e > d->hole_s &&
++            ls + 2.05 * L > (double)d->hole_s && ls - 1.10 * L < (double)d->hole_e) ? 1 : 0;
++}
++
+ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t count,
+                                     int sign, int is_pal, float span, float sync_thr,
+                                     const tbc_seg_t *seg, const float *opt_duty,
+@@ -2889,6 +2900,15 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
+         tbc_analyze_slice(0, n_lines, 0, &actx);
+     }
+ 
++    /* Gap-fill hole (no RF data; AnalG3N v9.2): those lines neither lock nor render, so the rows are
++     * left to the concealment. Also the two lines before it (the 2D comb reads the line below) and
++     * the one after (discriminator click at the resume). */
++    uint8_t in_hole[TBC_MAX_LINES];
++    for (int m = 0; m < n_lines; m++) {
++        in_hole[m] = (uint8_t)tbc_line_in_hole(d, t0 + (double)m * L_exact, L_exact);
++        if (in_hole[m]) { line_locked[m] = 0u; b_ok[m] = 0u; }
++    }
++
+     float frame_blank = 0.0f;
+     double s_1 = 0.0, s_m = 0.0, s_mm = 0.0, s_e = 0.0, s_me = 0.0;
+     for (int m = 0; m < n_lines; m++) {
+@@ -2913,6 +2933,7 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
+         *out_tail_break = -1;
+         int cur_miss = 0;
+         for (int m = 0; m < n_lines; m++) {
++            if (in_hole[m]) { cur_miss = 0; continue; }   /* a known hole is not a pause cliff */
+             if (!line_locked[m]) {
+                 if (++cur_miss >= 4) {
+                     int b0 = m - 3;
+@@ -2974,6 +2995,7 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
+     float acc_mul    = 1.0f;
+     int   pal_even_vsign = 1;
+     float u_amp_seg  = 0.0f;
++    int   dg_nb = 0; float dg_mean_amp = 0.0f, dg_coh = 0.0f, dg_as = 0.0f, dg_cs = 0.0f, dg_cr = 0.0f;   /* diag only */
+ 
+     if (do_burst) {
+         /* Scale parallel-extracted raw bursts by inv_video_span and gate valid burst amplitudes */
+@@ -3097,6 +3119,12 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
+             }
+             float mean_amp = amp_sum / (float)n_bvalid;
+             float seg_coh = u_amp_seg / (mean_amp + 1e-5f);
++            {   /* diag only: the three chroma_sat terms computed the same way as below, also when the gate is closed */
++                float a_ = (u_amp_seg - 0.014f) / 0.022f; if (a_ > 1.0f) a_ = 1.0f; else if (a_ < 0.0f) a_ = 0.0f;
++                float h_ = (seg_coh - 0.36f) / 0.22f;     if (h_ > 1.0f) h_ = 1.0f; else if (h_ < 0.0f) h_ = 0.0f;
++                float r_ = (0.068f - d->click_rate) / 0.038f; if (r_ > 1.0f) r_ = 1.0f; else if (r_ < 0.0f) r_ = 0.0f;
++                dg_nb = 1; dg_mean_amp = mean_amp; dg_coh = seg_coh; dg_as = a_; dg_cs = h_; dg_cr = r_;
++            }
+ 
+             if (u_amp_seg > 0.018f && seg_coh > 0.36f && uf_mag > 1e-5f) {
+                 /* Smooth Auto-Color-Killer (ADV7280/RapidFIRE style): rolls saturation smoothly
+@@ -3140,6 +3168,7 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
+          * decode snow-corrupted lines at crystal-locked t_edge[m]=t_pred with frame_blank instead
+          * of leaving blank/smear bands, while strictly preferring genuinely locked lines and
+          * rejecting any V-sync/VBI broad-pulse line (never paints black VBI bars into active video!). */
++        if (in_hole[m]) continue;
+         const int is_lck = line_locked[m] ? 1 : 0;
+         if (!is_lck) {
+             if (!allow_flywheel) continue;
+@@ -3194,8 +3223,22 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
+     const float  cb_mid_off   = 6.55f * us_to_s;
+     const float  c_gain       = (d->video_mode == CVBS_VMODE_QUALITY ? 2.15f : 2.35f) * chroma_sat * acc_mul;
+     const float  c_scale      = 0.5f * c_gain * inv_video_span;
++    {   /* diag only: accumulate per-segment values (render runs on the calling thread; the parfor is only inside) */
++        d->dg_n[0]++;
++        d->dg_f[9] += frame_sync_h; d->dg_f[10] += d->click_rate;
++        if (dg_nb) {
++            d->dg_n[1]++;
++            d->dg_f[0] += u_amp_seg; d->dg_f[1] += dg_coh; d->dg_f[2] += dg_as; d->dg_f[3] += dg_cs; d->dg_f[4] += dg_cr;
++            d->dg_f[5] += chroma_sat; d->dg_f[8] += dg_mean_amp;
++        }
++        if (seg_color_ok) { d->dg_n[2]++; d->dg_f[6] += acc_mul; d->dg_f[7] += c_gain; }
++        else if (!dg_nb) d->dg_n[3]++;
++        else if (!(u_amp_seg > 0.018f)) d->dg_n[4]++;
++        else if (!(dg_coh > 0.36f)) d->dg_n[5]++;
++        else d->dg_n[6]++;
++    }
+     const float  y_scale      = 255.0f * inv_video_span;
+-    if (seg_color_ok && fs < 12000000.0f && fs >= 9000000.0f) tbc_init_sinc12();
++    if (seg_color_ok && fs < 20000000.0f && fs >= 9000000.0f) tbc_init_sinc12();   /* test 13: also 15.36 MSPS */
+ 
+     d->pal_prev_valid = 0;
+     tbc_render_ctx_t rctx;
+@@ -3226,9 +3269,11 @@ static void tbc_render_segment_band(fm_cvbs_demod_t *d, const int8_t *bb, uint32
+             rctx.lpf_c1 = 0.00000f + sb * (0.12500f - 0.00000f);
+             rctx.lpf_c2 = 0.00000f;
+         } else {
+-            rctx.lpf_c0 =  0.72499f + sb * (0.37500f -  0.72499f);
+-            rctx.lpf_c1 =  0.15798f + sb * (0.25000f -  0.15798f);
+-            rctx.lpf_c2 = -0.02047f + sb * (0.06250f - (-0.02047f));
++            /* test 10: clean-video end of the blend = pass-through (was 0.72499/0.15798/-0.02047, which cut
++             * 3.58 MHz chroma to ~0.80x at 15.36 MSPS); snow end (sb=1) unchanged. */
++            rctx.lpf_c0 =  1.00000f + sb * (0.37500f -  1.00000f);
++            rctx.lpf_c1 =  0.00000f + sb * (0.25000f -  0.00000f);
++            rctx.lpf_c2 =  0.00000f + sb * (0.06250f -  0.00000f);
+         }
+     }
+     rctx.frame_blank = frame_blank; rctx.dphi_line = dphi_line;
+@@ -3655,6 +3700,28 @@ static void tbc_pp_yuv_slice(int rel_y0, int rel_y1, int slice_id, void *vctx)
+     }
+ }
+ 
++/* diag only: how much chroma actually reached the frame. Every 6th finished row, every 2nd pixel: (B-Y) and (R-Y) max-min over the row. */
++static void tbc_dg_swing(fm_cvbs_demod_t *d, int y0, int y1)
++{
++    for (int y = y0 + 3; y < y1; y += 6) {
++        const uint32_t *p = &d->fb[y * CVBS_OUT_W];
++        int umx = -255, umn = 255, vmx = -255, vmn = 255;
++        for (int x = 0; x < CVBS_OUT_W; x += 2) {
++            uint32_t q = p[x];
++            int r = (int)((q >> 16) & 0xffu), g = (int)((q >> 8) & 0xffu), b = (int)(q & 0xffu);
++            int yv = (77 * r + 150 * g + 29 * b + 128) >> 8;
++            int cu = b - yv, cv = r - yv;
++            if (cu > umx) umx = cu; if (cu < umn) umn = cu;
++            if (cv > vmx) vmx = cv; if (cv < vmn) vmn = cv;
++        }
++        float su = (float)(umx - umn), sv = (float)(vmx - vmn);
++        d->dg_f[11] += su; d->dg_f[12] += sv;
++        if (su > d->dg_f[13]) d->dg_f[13] = su;
++        if (sv > d->dg_f[14]) d->dg_f[14] = sv;
++        d->dg_n[7]++;
++    }
++}
++
+ static void tbc_quality_postprocess_band(fm_cvbs_demod_t *d, int active_h,
+                                          int out_y0, int out_y1, int pp_y_lo, int pp_y_hi)
+ {
+@@ -3695,6 +3762,7 @@ static void tbc_quality_postprocess_band(fm_cvbs_demod_t *d, int active_h,
+         tbc_pp_chaos_slice(0, span, 0, &pctx);
+         tbc_pp_yuv_slice(0, span, 0, &pctx);
+     }
++    tbc_dg_swing(d, out_y0, out_y1);   /* diag only */
+     if (save_tnr && out_y1 >= active_h) s_prev_valid_h = active_h;
+ }
+ 
+@@ -3705,7 +3773,13 @@ static void tbc_quality_postprocess(fm_cvbs_demod_t *d, int active_h)
+ 
+ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t count)
+ {
++    if (d) { d->tbc_pause_n = 0; d->tbc_pause_lost = 0.0; d->tbc_pause_ty[0] = d->tbc_pause_ty[1] = d->tbc_pause_ty[2] = 0; }
+     if (!d || !bb || count < 32768u) return 0;
++    /* Whole-field failure codes 21..27 (strip decoder uses 1..8), from AnalG3N v9.2: the perf
++     * line shows why a window was rejected instead of repeating a stale strip error. */
++    d->tbc_last_err = 0;
++    d->tbc_last_err_val = 0;
++    d->tbc_diag_R = -1.0f; d->tbc_novs_cause = 0;   /* test 3 diagnostics, reset per window */
+ 
+     const float  fs      = (float)(d->sample_rate_hz ? d->sample_rate_hz : 15360000u);
+     const double fs_d    = (double)fs;
+@@ -3747,7 +3821,7 @@ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t c
+         if (!got98 && acc >= t98) { p98 = (float)(b - 128); got98 = 1; break; }
+     }
+     float span = p98 - p2;
+-    if (span < 18.0f) return 0;
++    if (span < 18.0f) { d->tbc_last_err = 21; d->tbc_last_err_val = (int)span; return 0; }
+ 
+     const float sync_thr = p2 + 0.18f * span;
+ 
+@@ -3814,7 +3888,7 @@ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t c
+         }
+     }
+     const int min_edges_req = (d->frames_completed >= 4u) ? 18 : 25;
+-    if (n_edges < min_edges_req) return 0;
++    if (n_edges < min_edges_req) { d->tbc_last_err = 22; d->tbc_last_err_val = (int)n_edges; return 0; }
+ 
+     /* 3. Discontinuity-proof segmented circular-phase PAL vs NTSC consensus
+      * Once standard is solidly locked (frames_completed >= 4), test the locked standard FIRST
+@@ -3867,8 +3941,9 @@ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t c
+             seg_L_arr = seg_Ln; seg_ph_arr = seg_phn; seg_R_arr = seg_Rn;
+         }
+     }
++    d->tbc_diag_R = best_R;   /* test 3: best_R is known from here on */
+     const float min_best_R = (d->frames_completed >= 4u) ? 0.28f : 0.36f;
+-    if (best_R < min_best_R) return 0;
++    if (best_R < min_best_R) { d->tbc_last_err = 23; d->tbc_last_err_val = (int)(best_R * 1000.0f); return 0; }
+ 
+     const double L_nom     = is_pal ? L_pal_nom : L_ntsc_nom;
+     const int field_lines  = is_pal ? 312 : 262;
+@@ -4062,7 +4137,33 @@ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t c
+         }
+     }
+ 
+-    if (n_vsegs == 0) return 0;
++    if (n_vsegs == 0) { d->tbc_last_err = 24; d->tbc_last_err_val = 0; return 0; }
++
++    /* PAUSE-COMP (2026-12-10): tell the caller how many samples the receiver DMA pauses removed from this window, so its field
++     * flywheel (counting samples) can stay in step with real time. Same test as the vertical-origin propagation below, but done for
++     * EVERY neighbouring segment pair (also when both found their own V-sync, and before any early return for a missing V-sync):
++     * the real time between two segments (gap in samples + one nominal pause) must be a whole number of lines within the tolerance.
++     * The nominal pause length is exported, not the measured gap, because the nominal one is exact (0.025 line = 16 samples tolerance). */
++    {
++        const double pz_len[3] = { fs_d * 0.006, fs_d * 0.003,
++                                   fs_d * ((fs < 12000000.0f) ? (162816.0 / 15360000.0) : (163840.0 / 15360000.0)) };
++        for (int s = 1; s < n_vsegs; s++) {
++            const double L_avg = 0.5 * (segs[s - 1].L_exact + segs[s].L_exact);
++            const double dt_gap = segs[s].t0 - (segs[s - 1].t0 + (double)(segs[s - 1].n_lines - 1) * segs[s - 1].L_exact);
++            int best_pi = -1; double best_e = 1.0;
++            for (int pi = 0; pi < 3; pi++) {
++                const double dl_f = (dt_gap + pz_len[pi]) / L_avg;
++                const int    dl_i = (dl_f >= 0.0) ? (int)(dl_f + 0.5) : (int)(dl_f - 0.5);
++                double e = dl_f - (double)dl_i; if (e < 0.0) e = -e;
++                if (e < best_e) { best_e = e; best_pi = pi; }
++            }
++            /* GUARD: loose tolerance 0.20 line (live data 2026-12-10: the measured gap error is ~0.1 line, so the strict 0.02 line test
++             * missed 92 % of the real pauses). A wrong accept is caught by the daemon (candidate must land within FLY_TOL of the flywheel; one-window undo). */
++            if (best_pi >= 0 && best_e < 0.20) {
++                d->tbc_pause_n++; d->tbc_pause_lost += pz_len[best_pi]; d->tbc_pause_ty[best_pi]++;
++            }
++        }
++    }
+ 
+     /* Anchor primary V-sync segment; if none had broad V-sync, fall back to longest segment's dark VBI */
+     int primary_s = -1;
+@@ -4084,7 +4185,7 @@ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t c
+         if (d->frames_completed > 0u) {
+             d->tbc_last_nsegs = n_vsegs;
+             d->tbc_has_vsync  = 0;
+-            return 0;
++            d->tbc_last_err = 25; d->tbc_last_err_val = n_vsegs; return 0;
+         }
+         int max_l = -1;
+         for (int s = 0; s < n_vsegs; s++) {
+@@ -4165,7 +4266,7 @@ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t c
+         if (cov_cnt < (active_h >> 1)) {
+             d->tbc_last_nsegs = n_vsegs;
+             d->tbc_has_vsync  = 0;
+-            return 0;
++            d->tbc_last_err = 26; d->tbc_last_err_val = (int)cov_cnt; return 0;
+         }
+     }
+ 
+@@ -4205,7 +4306,7 @@ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t c
+                                 (float *)0, (float *)0, (double *)0, (double *)0, 12, (int *)0, 0);
+     }
+ 
+-    if (total_locked < 20u) return 0;
++    if (total_locked < 20u) { d->tbc_last_err = 27; d->tbc_last_err_val = (int)total_locked; return 0; }
+ 
+     /* Fill 1..3-row narrow missing gaps using causal 2D median from [top, left, bottom/top-left];
+      * leave >= 4-row gaps retaining crisp previous-field pixels from d->fb[]. */
+@@ -4304,7 +4405,9 @@ int fm_cvbs_decode_field_tbc_i8(fm_cvbs_demod_t *d, const int8_t *bb, uint32_t c
+     d->tbc_frame_blank    = prim_blank;
+     d->tbc_best_R         = best_R;
+     d->tbc_last_nsegs     = n_vsegs;
+-    d->tbc_has_vsync      = (vs_found && segs[last_ok].has_orig && best_R >= 0.55f) ? 1 : 0;
++    const float vs_gate_R = (d->tbc_gate_R > 0.0f) ? d->tbc_gate_R : 0.55f;   /* BANDAID (diagnostic only): live-lowerable gate, default unchanged 0.55 */
++    d->tbc_has_vsync      = (vs_found && segs[last_ok].has_orig && best_R >= vs_gate_R) ? 1 : 0;
++    d->tbc_novs_cause     = d->tbc_has_vsync ? 0 : (!vs_found ? 1 : (!segs[last_ok].has_orig ? 2 : 3));
+     return 1;
+ }
+ 
+diff --git a/sdr/fm_cvbs_demod.h b/sdr/fm_cvbs_demod.h
+index c50df41..644cb25 100644
+--- a/sdr/fm_cvbs_demod.h
++++ b/sdr/fm_cvbs_demod.h
+@@ -144,12 +144,29 @@ typedef struct {
+     float    tbc_sync_thr;
+     float    tbc_span;
+     float    tbc_frame_sync_h;
++    /* test 12 / flyB diag: chroma diagnostics, sums since the last [perf] print (daemon prints means and clears; no behaviour change).
++     * dg_f: 0 u_amp_seg, 1 seg_coh, 2 amp_sat, 3 coh_sat, 4 cr_sat, 5 chroma_sat, 6 acc_mul (ok segs), 7 c_gain (ok segs), 8 mean_amp, 9 frame_sync_h,
++     *       10 click_rate, 11 row swing U sum, 12 row swing V sum, 13 swing U max, 14 swing V max
++     * dg_n: 0 segments rendered, 1 segments with burst stats (>=12 burst lines), 2 segments colour ok, 3 killed: no burst stats, 4 killed: u_amp_seg<=0.018,
++     *       5 killed: seg_coh<=0.36, 6 killed: chroma_sat<0.08, 7 rows sampled for swing */
++    float    dg_f[16];
++    uint32_t dg_n[8];
+     float    tbc_frame_blank;
+     float    tbc_best_R;
+     int      tbc_has_vsync;
+     int      tbc_last_nsegs;
++    /* PAUSE-COMP (2026-12-10): receiver DMA pauses verified between neighbouring segments of the LAST full-field decode */
++    int      tbc_pause_n;        /* number of verified pauses in the window (0 = none seen) */
++    double   tbc_pause_lost;     /* samples lost to them, sum of the nominal pause lengths (6 ms / 3 ms / ring wrap) */
++    int      tbc_pause_ty[3];    /* count per type: 6 ms, 3 ms, ring wrap */
+     int      tbc_last_err;
+     int      tbc_last_err_val;
++    /* test 3 diagnostics. BANDAID (diagnostic only): tbc_gate_R lets the daemon lower the has-vsync best_R gate live
++     * (0 = built-in 0.55); the real cause of the many no-detection windows is not yet proven. */
++    float    tbc_gate_R;         /* has-vsync best_R gate set by the daemon (analog.cmd set-vsyncR), 0 = default 0.55 */
++    float    tbc_diag_R;         /* best_R of the last whole-field decode, -1 = decode ended before best_R was known */
++    int      tbc_novs_cause;     /* why tbc_has_vsync is 0 after a finished decode: 1 vs_found=0, 2 no has_orig, 3 best_R below gate, 0 = has vsync / not reached */
++    int      hole_s, hole_e;      /* gap fill: sample range of the window without RF data (hole_e <= hole_s: none) */
+ 
+     /* Interlaced field parity tracking (0 = even/top 0.0H, 1 = odd/bottom 0.5H) */
+     int      field_parity;
+diff --git a/sdr/s2_sdr_daemon.c b/sdr/s2_sdr_daemon.c
+index caa2bdb..2ff01fa 100644
+--- a/sdr/s2_sdr_daemon.c
++++ b/sdr/s2_sdr_daemon.c
+@@ -160,6 +160,8 @@ struct linux_dirent64 {
+ #define CMD_IQ_STREAM_RAW    13u
+ #define CMD_RESTORE_DIGITAL  14u
+ #define CMD_IQ_FIELD_FM      15u
++#define CP_CTRL_ADDR         0x611ff000u  /* Sparrow2 AP<->CP control block (s2_cp_offload.h) */
++#define CP_READY_MAGIC       0x59445243u  /* 'CRDY' - Sparrow2 CP 624 MHz Cortex-M7 DSP active */
+ #define CMD_SET_RX_GAIN      16u
+ 
+ struct __attribute__((packed)) odji_req {
+@@ -451,8 +453,11 @@ static int open_sparrow2_bulk10(void)
+     return (int)fd;
+ }
+ 
++static volatile u32 g_cp_ready = 0u;  /* 1 = Sparrow2 CP 624 MHz DSP offload active (15.36 MSPS) */
++
+ static void close_sparrow2_bulk10(int fd)
+ {
++    __atomic_store_n(&g_cp_ready, 0u, __ATOMIC_RELEASE);
+     if (fd < 0) return;
+     u32 iface = IFACE_BULK10;
+     sys_ioctl(fd, USBDEVFS_RELEASEINTERFACE, &iface);
+@@ -1879,11 +1884,20 @@ static int probe_hook_live(int *fdp)
+     if (*fdp < 0) return 0;
+     if (s2_cmd(*fdp, CMD_PING, 0, 0, 0, 0, &rsp, pinfo, sizeof(pinfo), 250) == 0) {
+         g_rf_hooked = 1;
++        u32 cp_rdy = 0u;
++        if (s2_cmd(*fdp, CMD_R32, CP_CTRL_ADDR, 1u, 0, 0, &rsp, &cp_rdy, 4u, 500) == 0 &&
++            rsp.len >= 4u && cp_rdy == CP_READY_MAGIC) {
++            __atomic_store_n(&g_cp_ready, 1u, __ATOMIC_RELEASE);
++            out_str("s2_sdr_daemon: Sparrow2 CP 624MHz DSP offload ACTIVE (15.36 MSPS 360-MRC + IF filter)\n");
++        } else {
++            __atomic_store_n(&g_cp_ready, 0u, __ATOMIC_RELEASE);
++        }
+         return 1;
+     }
+     close_sparrow2_bulk10(*fdp);
+     *fdp = -1;
+     g_rf_hooked = 0;
++    __atomic_store_n(&g_cp_ready, 0u, __ATOMIC_RELEASE);
+     return 0;
+ }
+ 
+@@ -2171,10 +2185,78 @@ static void futex_wake(volatile u32 *addr, u32 count)
+     sc6(SYS_futex, (u64)addr, (u64)FUTEX_WAKE_PRIVATE, (u64)count, 0, 0, 0);
+ }
+ 
++/* Gap fill (ported from djAI; analog.cmd: set-gapfill 0|1). With a signal on air the stock receiver
++ * seizes the RX DMA for 6.000 ms (~17/s next to a VTX, see the hook's g_diag). The hook (FM flag 8192)
++ * then emits marker bytes (+127 / -128 alternating) for the samples that never arrived, so the sample
++ * timeline stays intact. bb_ring_push() replaces the marker by the blank level and records the hole; the
++ * strip decoder leaves rows inside a hole to the concealment instead of losing the field. */
++#define FM_FLAG_GAP_FILL 8192u
++static volatile u32 g_gapfill = 1u;
++static volatile u32 g_fill_byte;          /* raw int8 blank level, set once a strip has measured it */
++/* Holes (marker runs) in absolute stream positions. Single writer: the stream thread. */
++#define BB_HOLES 32u
++static struct { u64 s, e; } g_bb_holes[BB_HOLES];
++static volatile u32 g_bb_hole_n;          /* holes recorded so far (index = n % BB_HOLES) */
++static volatile u64 g_bb_hole_samps;      /* test 5: total samples inside recorded holes (stream thread writes) */
++static volatile u32 g_bb_hpe, g_bb_hsm;   /* test 5: holes / marked samples recorded during the last USB epoch ([perf] hpe= hsm=) */
++static volatile u64 g_bb_hole_open;       /* start + 1 of a hole that still runs at the ring head, else 0 */
++
++static inline int bb_is_mark(u8 b) { return (b == 0x7fu || b == 0x80u) ? 1 : 0; }
++static inline int bb_mark8(const u8 *p)
++{
++    if (!bb_is_mark(p[0]) || (u8)(p[0] ^ p[1]) != 0xffu) return 0;
++    return (p[2] == p[0] && p[3] == p[1] && p[4] == p[0] && p[5] == p[1] && p[6] == p[0] && p[7] == p[1]) ? 1 : 0;
++}
++static void bb_hole_record(u64 s, u64 e)
++{
++    u32 n = g_bb_hole_n;
++    g_bb_holes[n % BB_HOLES].s = s;
++    g_bb_holes[n % BB_HOLES].e = e;
++    g_bb_hole_samps += e - s;
++    __atomic_store_n(&g_bb_hole_n, n + 1u, __ATOMIC_RELEASE);
++}
++static void bb_ring_fill(u64 pos, u32 n, u8 v)
++{
++    for (u32 k = 0u; k < n; k++) g_bb_ring[(u32)((pos + k) & (u64)BB_RING_MASK)] = v;
++}
++/* Find marker runs (>= 256 B) in a chunk about to land at stream position wr; returns the ranges to blank */
++static u32 bb_hole_scan(const u8 *src, u32 n, u64 wr, u32 pa[4], u32 pb[4])
++{
++    u32 np = 0u, i = 0u;
++    u64 open = g_bb_hole_open;
++    if (open) {
++        while (i < n && bb_is_mark(src[i])) i++;
++        pa[np] = 0u; pb[np] = i; np++;
++        if (i >= n) return np;
++        bb_hole_record(open - 1ULL, wr + i);
++        __atomic_store_n(&g_bb_hole_open, 0ULL, __ATOMIC_RELEASE);
++    }
++    for (; i + 8u <= n && np < 4u; i += 64u) {
++        if (!bb_mark8(src + i)) continue;
++        u32 a = i, b = i + 8u;
++        while (a > 0u && bb_is_mark(src[a - 1u])) a--;
++        while (b < n && bb_is_mark(src[b])) b++;
++        if (b < n && b - a < 256u) { i = b & ~63u; continue; }
++        u64 hs = wr + a;
++        if (a == 0u) {   /* the run may have started in the tail of the previous chunk */
++            u32 back = 0u;
++            while (back < 128u && hs > 0ULL && bb_is_mark(g_bb_ring[(u32)((hs - 1ULL) & (u64)BB_RING_MASK)])) { hs--; back++; }
++            if (back) bb_ring_fill(hs, back, (u8)(g_fill_byte & 0xffu));
++        }
++        pa[np] = a; pb[np] = b; np++;
++        if (b >= n) { __atomic_store_n(&g_bb_hole_open, hs + 1ULL, __ATOMIC_RELEASE); return np; }
++        bb_hole_record(hs, wr + b);
++        i = b & ~63u;
++    }
++    return np;
++}
++
+ static void bb_ring_push(const u8 *src, u32 n)
+ {
+     if (n == 0u) return;
+     u64 wr = __atomic_load_n(&g_bb_wr, __ATOMIC_RELAXED);
++    u32 hpa[4], hpb[4];
++    const u32 hnp = g_gapfill ? bb_hole_scan(src, n, wr, hpa, hpb) : 0u;
+     u32 off = (u32)(wr & (u64)BB_RING_MASK);
+     u32 first = BB_RING_SZ - off;
+     if (first > n) first = n;
+@@ -2194,6 +2276,8 @@ static void bb_ring_push(const u8 *src, u32 n)
+         }
+         for (; k < rem; k++) d1[k] = s1[k];
+     }
++    for (u32 h = 0u; h < hnp; h++)
++        if (hpb[h] > hpa[h]) bb_ring_fill(wr + hpa[h], hpb[h] - hpa[h], (u8)(g_fill_byte & 0xffu));
+     u64 nwr = wr + (u64)n;
+     __atomic_store_n(&g_bb_wr, nwr, __ATOMIC_RELEASE);
+     u64 tgt = __atomic_load_n(&g_bb_wake_target, __ATOMIC_RELAXED);
+@@ -2460,6 +2544,7 @@ static void parfor_dispatch(int total_rows, fm_cvbs_slice_fn fn, void *ctx)
+ #endif
+ #define FLY_TOL      6.0      /* detection counts as agreeing with the prediction within this many lines */
+ #define FLY_MAXMISS  6u       /* GUARD: misses in a row before the flywheel drops lock and re-acquires; normal loss-of-lock logic, shown as fmiss in the perf line, 2026-12-10 */
++#define FLY_PZMAX    0.9      /* GUARD: pauses shorter than this share of a field are compensated; longer ones are left alone, 2026-12-10 */
+ #define FLY_GAIN     0.25     /* share of the measured phase error applied to the next prediction */
+ #define FLY_ABS(x)   ((x) < 0.0 ? -(x) : (x))
+ static int bb_wait_for_wr(u64 target, u32 expected_epoch)
+@@ -2493,9 +2578,23 @@ static int bb_wait_for_wr(u64 target, u32 expected_epoch)
+     }
+ }
+ 
++/* Circle-fit DC for the CP offload (AnalG3N v9.2; analog.cmd: set-dcfit 0|1): the hook fits the receiver's stepping DC offset
++ * per <= 512 samples instead of the CP's slow mean tracker. Needs the v9.2 AP hook. */
++#define FM_FLAG_DC_FIT 16384u
++static volatile u32 g_dcfit = 1u;
++/* test 3: has-vsync best_R gate x1000 (analog.cmd set-vsyncR <x1000>, default 550 = unchanged).
++ * BANDAID (diagnostic only): lowering it only lets weaker windows through, the cause of the misses is not proven. */
++static volatile u32 g_vsyncR = 550u;
++/* test 4: flywheel pause compensation switch (analog.cmd set-pz 0|1, 1 = as before; 0 = BANDAID diagnostic: ignore the demod's pause estimate)
++ * and ring positions where each USB epoch (CMD_IQ_FIELD_FM request) started, to see whether the demod's "pauses" sit on epoch joins */
++static volatile u32 g_pzon = 1u;
++static volatile u64 g_bb_epb[16];
++static volatile u32 g_bb_epb_n = 0u;
++
+ static void demod_ensure_config(u32 vmode, int reset_demod, u32 ant_sel)
+ {
+-    u32 want_fs = (vmode == 1u) ? 7680000u : 10240000u;
++    u32 cp_on   = __atomic_load_n(&g_cp_ready, __ATOMIC_ACQUIRE);
++    u32 want_fs = (vmode == 1u) ? 7680000u : (cp_on ? 15360000u : 10240000u);
+     if (reset_demod || !g_demod_inited || g_demod.sample_rate_hz != want_fs) {
+         fm_cvbs_init(&g_demod, want_fs, vmode != 1u);
+         fm_cvbs_set_video_mode(&g_demod, (cvbs_vmode_t)vmode);
+@@ -2560,7 +2659,15 @@ static void demod_worker_main(void)
+     u64    last_full_end     = 0ULL;
+     int    fly_valid = 0, fly_prev_ok = 0;          /* flywheel locked / previous window was a good detection */
+     double fly_v = 0.0, fly_flen = 0.0, fly_prev_meas = 0.0; /* predicted next field start (abs sample), field length (samples), last measured start */
+-    u32    fly_bad = 0u, fly_miss = 0u, fly_cnt_miss = 0u, fly_cnt_bad = 0u, fly_cnt_drop = 0u, fly_cnt_lock = 0u;
++    u32    fly_bad = 0u, fly_miss = 0u, fly_cnt_miss = 0u, fly_cnt_bad = 0u, fly_cnt_drop = 0u, fly_cnt_lock = 0u, fly_cnt_pause = 0u, fly_cnt_pfix = 0u, fly_cnt_pundo = 0u;
++    u32    cls_w[2] = {0u, 0u}, cls_m[2] = {0u, 0u}, err_hist[32] = {0};
++    /* test 3 diagnostics, per window class [0]=no pause [1]=pause */
++    /* test 4: bx[window contains an epoch join][pause class], pause types seen, V-line histograms by how the window was placed */
++    u32    t4_bx[2][2] = {{0u, 0u}, {0u, 0u}}, t4_pty[3] = {0u, 0u, 0u}, t4_offF[16] = {0}, t4_offZ[16] = {0}, t4_offR[16] = {0}, t4_prev_pz = 0u;
++    u32    t4_pzmul[4] = {0u, 0u, 0u, 0u};   /* pause estimate in field lines: <40, 40-70, 70-120, >=120 (6 ms = 94 lines, 3 ms = 47, ring 168) */
++    u32    t3_why[2][8] = {{0}}, t3_rbin[2][5] = {{0}}, t3_off[2][16] = {{0}}, t3_ndet[2] = {0u, 0u};
++    u64    t3_hg_all[2] = {0u, 0u}, t3_hg_det[2] = {0u, 0u}, t3_off_sum[2] = {0u, 0u};   /* h_gain sums; sum of vsync_off/Ld x10 (lines) */   /* test 2: windows / no-detection per class [0]=no pause [1]=pause (hook hole or demod-verified pause); reject code histogram */
++    int    fly_alt_ok = 0; double fly_alt = 0.0;   /* uncompensated next prediction, valid for one window (undo of a spurious pause) */
+     u32    s_novsync_streak  = 0u;
+     u32    s_perf_cnt        = 0u;
+     u32    s_flip_cnt        = 0u;
+@@ -2965,6 +3072,7 @@ static void demod_worker_main(void)
+                 pp = buf_str(pp, " txw="); pp = buf_u64(pp, (u64)((txd >> 6) & 7u));
+                 pp = buf_str(pp, " drn="); pp = buf_u64(pp, (u64)(txd & 63u));
+                 pp = buf_str(pp, " pf="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_iq_pref, __ATOMIC_RELAXED));
++                pp = buf_str(pp, " cp="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_cp_ready, __ATOMIC_RELAXED));
+                 pp = buf_str(pp, " usb_ms="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_usb_ms, __ATOMIC_RELAXED));
+                 *pp++ = '\n';
+                 sys_write(1, pb, (size_t)(pp - pb));
+@@ -2976,9 +3084,11 @@ static void demod_worker_main(void)
+         }
+ 
+         /* ---- FULL-FIELD TBC PATH: Initial Acquisition, Snow, or 6 ms DMA Pause Recovery ---- */
++        u32 cp_on = __atomic_load_n(&g_cp_ready, __ATOMIC_ACQUIRE);
+         u32 field_b = (cur_vmode == 1u)
+                           ? ((g_locked_ntsc ? FM_FIELD_NTSC_B : FM_FIELD_PAL_B) >> 1)
+-                          : (g_locked_ntsc ? FM_FIELD_NTSC_10M_B : FM_FIELD_PAL_10M_B);
++                          : (cp_on ? (g_locked_ntsc ? FM_FIELD_NTSC_B : FM_FIELD_PAL_B)
++                                   : (g_locked_ntsc ? FM_FIELD_NTSC_10M_B : FM_FIELD_PAL_10M_B));
+         u64 ep_start = __atomic_load_n(&g_bb_epoch_start_wr, __ATOMIC_ACQUIRE);
+         u64 need_wr  = ep_start + (u64)field_b;
+         u64 next_min = last_full_end + (u64)(field_b >> 2);
+@@ -3013,10 +3123,36 @@ static void demod_worker_main(void)
+         u64 t_dec0 = now_us();
+         bb_ring_copy_out(win_start, g_slice_buf, field_b);
+ 
++        g_demod.tbc_gate_R = (float)g_vsyncR * 0.001f;   /* test 3: has-vsync gate (BANDAID, diagnostic only) */
+         u32 h_before = g_demod.hsync_count;
+         u32 v_before = g_demod.vsync_count;
+         u32 c_before = g_demod.color_lines_count;
++        {   /* gap-fill holes inside this window (sample index in g_slice_buf), AnalG3N v9.2 */
++            const u64 win_end = win_start + (u64)field_b;
++            u64 hs = ~0ULL, he = 0ULL;
++            const u32 hn = __atomic_load_n(&g_bb_hole_n, __ATOMIC_ACQUIRE);
++            for (u32 k = 0u; k < BB_HOLES && k < hn; k++) {
++                const u32 h = (hn - 1u - k) % BB_HOLES;
++                if (g_bb_holes[h].e <= win_start) break;   /* older holes lie further back */
++                if (g_bb_holes[h].s >= win_end) continue;
++                if (g_bb_holes[h].s < hs) hs = g_bb_holes[h].s;
++                if (g_bb_holes[h].e > he) he = g_bb_holes[h].e;
++            }
++            const u64 op = __atomic_load_n(&g_bb_hole_open, __ATOMIC_ACQUIRE);
++            if (op && op - 1ULL < win_end) { if (op - 1ULL < hs) hs = op - 1ULL; he = win_end; }
++            g_demod.hole_s = (he > hs && hs > win_start) ? (int)(hs - win_start) : 0;
++            g_demod.hole_e = (he > hs) ? ((he < win_end) ? (int)(he - win_start) : (int)field_b) : 0;
++        }
++        const int win_hole = (g_demod.hole_e > g_demod.hole_s) ? 1 : 0;
+         int tbc_ok   = fm_cvbs_decode_field_tbc_i8(&g_demod, (const s8 *)g_slice_buf, field_b);
++        g_demod.hole_s = 0; g_demod.hole_e = 0;
++        if (tbc_ok) {   /* blank level for the gap fill, in raw FM-S8 units (same rule as the v9.2 strip path) */
++            float bl = g_demod.tbc_frame_blank;
++            int fb = (int)(bl >= 0.0f ? bl + 0.5f : bl - 0.5f);
++            if (g_demod.invert_fm) fb = -fb;
++            if (fb < -127) fb = -127; else if (fb > 126) fb = 126;   /* GUARD: never a marker byte (+127/-128), AnalG3N v9.2, 2026-12-11 */
++            g_fill_byte = (u32)fb & 0xffu;
++        }
+         u64 t_dec1   = now_us();
+         u64 dec_us   = t_dec1 - t_dec0;
+         u64 ren_us   = 0ULL;
+@@ -3050,27 +3186,105 @@ static void demod_worker_main(void)
+         if (FLY_ON) {
+             const double Ld = g_demod.tbc_L_exact;
+             int det = (cvbs_ok && g_demod.tbc_has_vsync && Ld > 200.0) ? 1 : 0;
++            {   /* test 3 diagnostics (diagnostic only, no effect on decoding) */
++                const u32 pc3 = (win_hole || (g_demod.tbc_pause_n > 0 && g_demod.tbc_pause_lost > 0.0)) ? 1u : 0u;
++                const float rr = g_demod.tbc_diag_R;
++                t3_rbin[pc3][(rr < 0.0f) ? 0 : (rr < 0.28f) ? 1 : (rr < 0.40f) ? 2 : (rr < 0.55f) ? 3 : 4]++;   /* 0 = not known, 1 <0.28, 2 0.28-0.40, 3 0.40-0.55, 4 >=0.55 */
++                t3_hg_all[pc3] += h_gain;
++                if (!det && g_demod.tbc_last_err == 0) {
++                    /* 0 !tbc_ok, 1 h_gain<min, 2 !vsync_ok, 3 vs_found=0, 4 no has_orig, 5 R<gate, 6 Ld<=200, 7 has_vsync=0 cause unknown */
++                    u32 w = !tbc_ok ? 0u : (h_gain < min_hg) ? 1u : !vsync_ok ? 2u
++                          : !cvbs_ok ? 7u
++                          : !g_demod.tbc_has_vsync ? (g_demod.tbc_novs_cause ? (u32)(2 + g_demod.tbc_novs_cause) : 7u) : 6u;
++                    t3_why[pc3][w > 7u ? 7u : w]++;
++                }
++                if (det) {
++                    t3_ndet[pc3]++; t3_hg_det[pc3] += h_gain;
++                    double lp = g_demod.tbc_vsync_off / Ld;   /* line position of the field start inside the window (expect ~20) */
++                    t3_off_sum[pc3] += (u64)((lp > 0.0 ? lp : 0.0) * 10.0);
++                    t3_off[pc3][lp < 0.0 ? 0 : (lp >= 140.0 ? 15 : 1 + (int)(lp / 10.0))]++;   /* bin 0 <0, bin i = [10(i-1),10i) lines, bin 15 >=140 */
++                }
++            }
++            {   /* test 2 counters: pause window = hook hole or demod-verified pause */
++                const u32 pc = (win_hole || (g_demod.tbc_pause_n > 0 && g_demod.tbc_pause_lost > 0.0)) ? 1u : 0u;
++                cls_w[pc]++;
++                if (!det) { cls_m[pc]++; u32 ec = (u32)g_demod.tbc_last_err; err_hist[ec < 31u ? ec : 31u]++; }
++            }
++            {   /* test 4 diagnostics (no effect on decoding) */
++                const u32 pc4 = (win_hole || (g_demod.tbc_pause_n > 0 && g_demod.tbc_pause_lost > 0.0)) ? 1u : 0u;
++                const u32 epn = __atomic_load_n(&g_bb_epb_n, __ATOMIC_ACQUIRE);
++                u32 nb = 0u;
++                for (u32 k = 0u; k < 16u && k < epn; k++) {   /* epoch joins strictly inside this window */
++                    const u64 e = g_bb_epb[(epn - 1u - k) & 15u];
++                    if (e > win_start && e < win_start + (u64)field_b) nb = 1u;
++                }
++                t4_bx[nb][pc4]++;
++                if (g_demod.tbc_pause_n > 0 && g_demod.tbc_pause_lost > 0.0) {
++                    for (u32 k = 0u; k < 3u; k++) t4_pty[k] += (u32)g_demod.tbc_pause_ty[k];
++                    const double pl = g_demod.tbc_pause_lost / (g_demod.tbc_L_exact > 1.0 ? g_demod.tbc_L_exact : 1.0);
++                    t4_pzmul[pl < 40.0 ? 0 : pl < 70.0 ? 1 : pl < 120.0 ? 2 : 3]++;
++                }
++                if (det) {
++                    const double vl = g_demod.tbc_vsync_off / (g_demod.tbc_L_exact > 1.0 ? g_demod.tbc_L_exact : 1.0);
++                    const u32 vb = (vl < 0.0) ? 0u : (vl >= 140.0) ? 15u : (u32)(vl / 10.0) + 1u;
++                    if (!fly_use) t4_offR[vb]++;          /* free-run window (no flywheel placement) */
++                    else if (t4_prev_pz) t4_offZ[vb]++;   /* placed after a window whose pause estimate was applied */
++                    else t4_offF[vb]++;                   /* placed by the flywheel, previous window had no pause estimate */
++                }
++                t4_prev_pz = 0u;
++            }
+             double v_meas = (double)win_start + g_demod.tbc_vsync_off;   /* measured field start, absolute sample */
+             if (fly_use) {
++                /* pause compensation: samples the capture lost to verified DMA pauses in this window (demod export, per window only) */
++                double pz = 0.0;
++                if (g_pzon && g_demod.tbc_pause_n > 0 && g_demod.tbc_pause_lost > 0.0 &&
++                    g_demod.tbc_pause_lost < FLY_PZMAX * fly_flen) {      /* GUARD: pauses of 0.9 field or longer are not compensated (would mean a wrong detection), 2026-12-10 */
++                    pz = g_demod.tbc_pause_lost; fly_cnt_pause += (u32)g_demod.tbc_pause_n; t4_prev_pz = 1u;
++                }
++                const int alt_ok = fly_alt_ok; const double alt_v = fly_alt;
++                fly_alt_ok = 0;                                           /* GUARD: the undo candidate lives exactly one window */
++                int coast = 1;                                            /* 1 = no usable detection, keep predicting */
+                 if (det) {
+                     double err = v_meas - fly_v;                          /* + = field started later than predicted (samples) */
+                     if (FLY_ABS(err) <= FLY_TOL * Ld) {
+                         if (fly_prev_ok) {                                /* field length from two consecutive detections, slow average */
+                             double dl = v_meas - fly_prev_meas;
+-                            if (FLY_ABS(dl - fly_flen) < Ld) fly_flen += (dl - fly_flen) * (1.0 / 16.0);
++                            if (pz <= 0.0 && FLY_ABS(dl - fly_flen) < Ld) fly_flen += (dl - fly_flen) * (1.0 / 16.0);  /* GUARD: no length update across a pause */
+                         }
+                         fly_prev_meas = v_meas; fly_prev_ok = 1;
+-                        fly_v += fly_flen + FLY_GAIN * err;
+-                        fly_bad = 0u; fly_miss = 0u;
++                        fly_v += fly_flen + FLY_GAIN * err - pz;          /* the next field starts pz samples earlier in the sample stream */
++                        if (pz > 0.0) { fly_alt = fly_v + pz; fly_alt_ok = 1; }
++                        fly_bad = 0u; fly_miss = 0u; coast = 0;
+                     } else {                                              /* detection and prediction disagree */
+-                        fly_gate = 0; fly_cnt_bad++; fly_prev_ok = 0;
+-                        if (++fly_bad >= 3u) { fly_v = v_meas + fly_flen; fly_bad = 0u; }  /* third time in a row: believe the detection */
+-                        else fly_v += fly_flen;
++                        int fixed = 0;
++                        if (pz > 0.0) {
++                            double e1 = v_meas - (fly_v - pz);            /* pause before the predicted start: this field, shifted earlier */
++                            double e2 = v_meas - (fly_v + fly_flen - pz); /* the window shows the NEXT field, already behind the pause */
++                            double c = 0.0; int ok = 0;
++                            if (FLY_ABS(e1) <= FLY_TOL * Ld) { c = fly_v - pz; ok = 1; }
++                            else if (FLY_ABS(e2) <= FLY_TOL * Ld) { c = fly_v + fly_flen - pz; ok = 1; }
++                            if (ok) {
++                                fly_v = c + fly_flen + FLY_GAIN * (v_meas - c);
++                                fly_gate = 0; fly_prev_ok = 0; fly_bad = 0u; fly_miss = 0u; fly_cnt_pfix++; fixed = 1; coast = 0;
++                            }
++                        }
++                        if (!fixed && alt_ok && FLY_ABS(v_meas - alt_v) <= FLY_TOL * Ld) {   /* the pause was not real: use the uncompensated prediction */
++                            fly_v = alt_v + fly_flen + FLY_GAIN * (v_meas - alt_v);
++                            fly_gate = 0; fly_prev_ok = 0; fly_bad = 0u; fly_miss = 0u; fly_cnt_pundo++; fixed = 1; coast = 0;
++                        }
++                        if (!fixed) {
++                            fly_gate = 0; fly_cnt_bad++; fly_prev_ok = 0;
++                            if (++fly_bad >= 3u) { fly_v = v_meas + fly_flen; fly_bad = 0u; coast = 0; }  /* third time in a row: believe the detection */
++                        }
+                     }
+                 } else {
+-                    fly_gate = 0; fly_cnt_miss++; fly_prev_ok = 0; fly_v += fly_flen;
++                    fly_gate = 0; fly_cnt_miss++; fly_prev_ok = 0;
+                     if (++fly_miss >= FLY_MAXMISS) { fly_valid = 0; fly_miss = 0u; }
+                 }
++                if (coast) {
++                    fly_v += fly_flen - pz;                               /* coast: pause-shortened field length */
++                    if (pz > 0.0) { fly_alt = fly_v + pz; fly_alt_ok = 1; }
++                }
+             } else if (det) {                                             /* acquire from a free-run window */
+                 fly_flen = 262.5 * Ld; fly_v = v_meas + fly_flen; fly_prev_meas = v_meas; fly_prev_ok = 1;
+                 fly_valid = 1; fly_bad = 0u; fly_miss = 0u; fly_cnt_lock++;
+@@ -3168,8 +3382,33 @@ static void demod_worker_main(void)
+         if (reset_deint_after_full) {
+             fm_cvbs_notify_discontinuity(&g_demod);
+         }
++        if ((s_perf_cnt & 63u) == 63u) {   /* diag only: runs just before the [perf] print below; prints the chroma means as "[perf] h20 ..." and clears them */
++            char pb2[900], *p2 = pb2;
++            const u32 n0 = g_demod.dg_n[0] ? g_demod.dg_n[0] : 1u, n1 = g_demod.dg_n[1] ? g_demod.dg_n[1] : 1u;
++            const u32 n2 = g_demod.dg_n[2] ? g_demod.dg_n[2] : 1u, n7 = g_demod.dg_n[7] ? g_demod.dg_n[7] : 1u;
++#define H20F(name, idx, den, mul) do { p2 = buf_str(p2, " " name "="); p2 = buf_u64(p2, (u64)(g_demod.dg_f[idx] * (mul) / (float)(den))); } while (0)
++            p2 = buf_str(p2, "[perf] h20 segs="); p2 = buf_u64(p2, (u64)g_demod.dg_n[0]);
++            p2 = buf_str(p2, " nb="); p2 = buf_u64(p2, (u64)g_demod.dg_n[1]);          /* segments with burst stats */
++            p2 = buf_str(p2, " ok="); p2 = buf_u64(p2, (u64)g_demod.dg_n[2]);          /* segments with colour on */
++            p2 = buf_str(p2, " kill_nob/amp/coh/sat="); p2 = buf_u64(p2, (u64)g_demod.dg_n[3]); *p2++ = 47; p2 = buf_u64(p2, (u64)g_demod.dg_n[4]);
++            *p2++ = 47; p2 = buf_u64(p2, (u64)g_demod.dg_n[5]); *p2++ = 47; p2 = buf_u64(p2, (u64)g_demod.dg_n[6]);
++            H20F("u_amp_seg1000", 0, n1, 1000.0f); H20F("seg_coh1000", 1, n1, 1000.0f); H20F("mean_amp1000", 8, n1, 1000.0f);
++            H20F("amp_sat1000", 2, n1, 1000.0f); H20F("coh_sat1000", 3, n1, 1000.0f); H20F("cr_sat1000", 4, n1, 1000.0f);
++            H20F("chroma_sat1000", 5, n1, 1000.0f);
++            H20F("acc_mul1000", 6, n2, 1000.0f); H20F("c_gain1000", 7, n2, 1000.0f);
++            H20F("sync_h10", 9, n0, 10.0f); H20F("click1000", 10, n0, 1000.0f);
++            H20F("swU", 11, n7, 1.0f); H20F("swV", 12, n7, 1.0f);
++            p2 = buf_str(p2, " swUmax="); p2 = buf_u64(p2, (u64)g_demod.dg_f[13]);
++            p2 = buf_str(p2, " swVmax="); p2 = buf_u64(p2, (u64)g_demod.dg_f[14]);
++            p2 = buf_str(p2, " rows="); p2 = buf_u64(p2, (u64)g_demod.dg_n[7]);
++#undef H20F
++            *p2++ = '\n';
++            sys_write(1, pb2, (size_t)(p2 - pb2));
++            for (int i_ = 0; i_ < 16; i_++) g_demod.dg_f[i_] = 0.0f;
++            for (int i_ = 0; i_ < 8; i_++) g_demod.dg_n[i_] = 0u;
++        }
+         if ((++s_perf_cnt & 63u) == 0u) {
+-            char pb[240], *pp = pb;
++            char pb[2560], *pp = pb;   /* test 4: longer perf line */
+             pp = buf_str(pp, "[perf] mode=TBC vm="); pp = buf_u64(pp, (u64)cur_vmode);
+             pp = buf_str(pp, " fps="); pp = buf_u64(pp, (u64)g_live_fps);
+             pp = buf_str(pp, " dec_us="); pp = buf_u64(pp, dec_us);
+@@ -3186,10 +3425,46 @@ static void demod_worker_main(void)
+             pp = buf_str(pp, " txw="); pp = buf_u64(pp, (u64)((txd >> 6) & 7u));
+             pp = buf_str(pp, " drn="); pp = buf_u64(pp, (u64)(txd & 63u));
+             pp = buf_str(pp, " pf="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_iq_pref, __ATOMIC_RELAXED));
++                pp = buf_str(pp, " cp="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_cp_ready, __ATOMIC_RELAXED));
+             pp = buf_str(pp, " usb_ms="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_usb_ms, __ATOMIC_RELAXED));
+             pp = buf_str(pp, " ok="); pp = buf_u64(pp, (u64)tbc_ok);
+             pp = buf_str(pp, " fly="); pp = buf_u64(pp, (u64)fly_valid); pp = buf_str(pp, " flock="); pp = buf_u64(pp, (u64)fly_cnt_lock);
+             pp = buf_str(pp, " fmiss="); pp = buf_u64(pp, (u64)fly_cnt_miss); pp = buf_str(pp, " fbad="); pp = buf_u64(pp, (u64)fly_cnt_bad); pp = buf_str(pp, " fdrop="); pp = buf_u64(pp, (u64)fly_cnt_drop);
++            pp = buf_str(pp, " fpause="); pp = buf_u64(pp, (u64)fly_cnt_pause); pp = buf_str(pp, " fpfix="); pp = buf_u64(pp, (u64)fly_cnt_pfix); pp = buf_str(pp, " fpundo="); pp = buf_u64(pp, (u64)fly_cnt_pundo);
++            pp = buf_str(pp, " gf="); pp = buf_u64(pp, (u64)g_gapfill); pp = buf_str(pp, " holes="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_hole_n, __ATOMIC_RELAXED));
++            pp = buf_str(pp, " hpe="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_hpe, __ATOMIC_RELAXED));
++            pp = buf_str(pp, " hsm="); pp = buf_u64(pp, (u64)__atomic_load_n(&g_bb_hsm, __ATOMIC_RELAXED));
++            pp = buf_str(pp, " wN="); pp = buf_u64(pp, (u64)cls_w[0]); pp = buf_str(pp, " mN="); pp = buf_u64(pp, (u64)cls_m[0]);
++            pp = buf_str(pp, " wP="); pp = buf_u64(pp, (u64)cls_w[1]); pp = buf_str(pp, " mP="); pp = buf_u64(pp, (u64)cls_m[1]);
++            pp = buf_str(pp, " rej=");
++            for (u32 ei = 0u; ei < 32u; ei++) if (err_hist[ei]) { pp = buf_u64(pp, (u64)ei); *pp++ = 58; pp = buf_u64(pp, (u64)err_hist[ei]); *pp++ = 44; }
++            /* test 3 diagnostics per class c0 = no pause, c1 = pause */
++            pp = buf_str(pp, " vR="); pp = buf_u64(pp, (u64)g_vsyncR);   /* has-vsync best_R gate x1000 (550 = default) */
++            for (u32 c = 0u; c < 2u; c++) {
++                pp = buf_str(pp, c ? " | c1" : " | c0");
++                pp = buf_str(pp, " why=");   /* rej=0 split: 0 !tbc_ok,1 h_gain<min,2 !vsync_ok,3 vs_found=0,4 no has_orig,5 R<gate,6 Ld<=200,7 unknown */
++                for (u32 k = 0u; k < 8u; k++) if (t3_why[c][k]) { pp = buf_u64(pp, (u64)k); *pp++ = 58; pp = buf_u64(pp, (u64)t3_why[c][k]); *pp++ = 44; }
++                pp = buf_str(pp, " R=");     /* best_R windows: n/a / <0.28 / 0.28-0.40 / 0.40-0.55 / >=0.55 */
++                for (u32 k = 0u; k < 5u; k++) { pp = buf_u64(pp, (u64)t3_rbin[c][k]); *pp++ = (k < 4u) ? 47 : 32; }
++                const u32 nw = cls_w[c] ? cls_w[c] : 1u, nd = t3_ndet[c] ? t3_ndet[c] : 1u;
++                pp = buf_str(pp, "hg10="); pp = buf_u64(pp, t3_hg_all[c] * 10ULL / nw);   /* mean h_gain x10, all windows */
++                pp = buf_str(pp, " hgd10="); pp = buf_u64(pp, t3_hg_det[c] * 10ULL / nd);  /* mean h_gain x10, detected windows */
++                pp = buf_str(pp, " voff10="); pp = buf_u64(pp, t3_off_sum[c] / nd);        /* mean vsync_off/Ld x10 (lines x10, expect ~200) */
++                pp = buf_str(pp, " voffh=");  /* detected windows by vsync_off/Ld: bin0 <0, bin i = [10(i-1),10i) lines, bin15 >=140 */
++                for (u32 k = 0u; k < 16u; k++) if (t3_off[c][k]) { pp = buf_u64(pp, (u64)k); *pp++ = 58; pp = buf_u64(pp, (u64)t3_off[c][k]); *pp++ = 44; }
++            }
++            pp = buf_str(pp, " | t4 pz="); pp = buf_u64(pp, (u64)g_pzon);   /* 1 = demod pause compensation on, 0 = off (set-pz) */
++            pp = buf_str(pp, " bx="); /* windows [no join, c0]/[no join, c1]/[epoch join inside, c0]/[epoch join inside, c1] */
++            pp = buf_u64(pp, (u64)t4_bx[0][0]); *pp++ = 47; pp = buf_u64(pp, (u64)t4_bx[0][1]); *pp++ = 47; pp = buf_u64(pp, (u64)t4_bx[1][0]); *pp++ = 47; pp = buf_u64(pp, (u64)t4_bx[1][1]);
++            pp = buf_str(pp, " pty="); /* pause types accepted by the demod: 6 ms / 3 ms / ring wrap */
++            pp = buf_u64(pp, (u64)t4_pty[0]); *pp++ = 47; pp = buf_u64(pp, (u64)t4_pty[1]); *pp++ = 47; pp = buf_u64(pp, (u64)t4_pty[2]);
++            pp = buf_str(pp, " pzl="); /* pause windows by estimated lost lines: <40 / 40-70 / 70-120 / >=120 */
++            pp = buf_u64(pp, (u64)t4_pzmul[0]); *pp++ = 47; pp = buf_u64(pp, (u64)t4_pzmul[1]); *pp++ = 47; pp = buf_u64(pp, (u64)t4_pzmul[2]); *pp++ = 47; pp = buf_u64(pp, (u64)t4_pzmul[3]);
++            for (u32 h = 0u; h < 3u; h++) {   /* detected windows by V line (same bins as voffh): F flywheel-placed, Z placed after an applied pause estimate, R free-run */
++                const u32 *hh = (h == 0u) ? t4_offF : (h == 1u) ? t4_offZ : t4_offR;
++                pp = buf_str(pp, (h == 0u) ? " voffF=" : (h == 1u) ? " voffZ=" : " voffR=");
++                for (u32 k = 0u; k < 16u; k++) if (hh[k]) { pp = buf_u64(pp, (u64)k); *pp++ = 58; pp = buf_u64(pp, (u64)hh[k]); *pp++ = 44; }
++            }
+             *pp++ = '\n';
+             sys_write(1, pb, (size_t)(pp - pb));
+         }
+@@ -3746,6 +4021,15 @@ int c_main(int argc, char **argv)
+                                 g_ant_probe_idx = 0u;
+                                 g_ant_probe_rem = 1u;
+                             }
++                        } else if (starts_with(line, "set-gapfill ")) {
++                            g_gapfill = (parse_dec(line + 12) != 0) ? 1u : 0u;   /* next stream request */
++                        } else if (starts_with(line, "set-vsyncR ")) {
++                            u32 vr = (u32)parse_dec(line + 11);   /* best_R gate x1000, 550 = 0.55 */
++                            g_vsyncR = (vr < 50u) ? 50u : (vr > 1000u ? 1000u : vr);   /* clamp 0.05 .. 1.00 */
++                        } else if (starts_with(line, "set-pz ")) {
++                            g_pzon = (parse_dec(line + 7) != 0) ? 1u : 0u;   /* test 4: 0 = flywheel ignores the demod pause estimate (BANDAID diagnostic) */
++                        } else if (starts_with(line, "set-dcfit ")) {
++                            g_dcfit = (parse_dec(line + 10) != 0) ? 1u : 0u;   /* next stream request */
+                         } else if (starts_with(line, "set-gain ")) {
+                             const char *gv = line + 9;
+                             if (starts_with(gv, "auto")) {
+@@ -3920,16 +4204,23 @@ int c_main(int argc, char **argv)
+                 asel = g_auto_ant_idx & 3u;
+             }
+             int cur_vmode = g_video_mode;
+-            u32 probe_bytes = g_locked_ntsc ? FM_FIELD_NTSC_10M_B : FM_FIELD_PAL_10M_B;
+-            u32 epoch_bytes = g_locked_ntsc ? FM_EPOCH_NTSC_10M_B : FM_EPOCH_PAL_10M_B;
++            u32 cp_on = __atomic_load_n(&g_cp_ready, __ATOMIC_ACQUIRE);
++            u32 probe_bytes = cp_on ? (g_locked_ntsc ? FM_FIELD_NTSC_B : FM_FIELD_PAL_B)
++                                    : (g_locked_ntsc ? FM_FIELD_NTSC_10M_B : FM_FIELD_PAL_10M_B);
++            u32 epoch_bytes = cp_on ? (g_locked_ntsc ? FM_EPOCH_NTSC_B : FM_EPOCH_PAL_B)
++                                    : (g_locked_ntsc ? FM_EPOCH_NTSC_10M_B : FM_EPOCH_PAL_10M_B);
+             u32 fm_flags = is_probe ? 0u : (4u | 8u); /* v9.0 async TX ring + warm DMA! */
+             if (cur_vmode == 1) {
+                 probe_bytes = (g_locked_ntsc ? FM_FIELD_NTSC_B : FM_FIELD_PAL_B) >> 1;
+                 epoch_bytes = g_locked_ntsc ? 524288u : 622592u; /* 4 fields, exact 8192 B multiple @ 7.68M */
+                 fm_flags |= 2u;   /* Sparrow2 M7 2:1 decimator (1-ant AA / 2-ant Coherent MRC @ 7.68 MSPS) */
++                if (cp_on) fm_flags |= 64u;   /* flag 64 = CP 624 MHz offload */
+             } else {
+-                fm_flags |= 32u;  /* Sparrow2 M7 exact 3:2 polyphase color (10.24 MSPS, 5.12 MHz Nyquist, ovr=0!) */
++                /* CP offload (flag 64): full 15.36 MSPS; AP fallback (flag 32): 10.24M 3:2 polyphase */
++                fm_flags |= cp_on ? 64u : 32u;
+             }
++            if (!is_probe && g_gapfill) fm_flags |= FM_FLAG_GAP_FILL;   /* hook marks samples lost to the 6 ms RX seize (default ON; analog.cmd set-gapfill 0|1) */
++            if (!is_probe && g_dcfit) fm_flags |= FM_FLAG_DC_FIT;   /* circle-fit DC in the hook (default ON; analog.cmd set-dcfit 0|1) */
+             if (worker_ok && is_probe) {
+                 /* Ultra-fast 4 ms 4-antenna simultaneous RF+FM-SNR diversity blitz probe!
+                  * Uses CMD_SCAN_CH(a0=0) to capture 0x0c (ANT2+ANT3) & 0x03 (RX0+RX1) for ~1.5 ms each
+@@ -4028,11 +4319,26 @@ int c_main(int argc, char **argv)
+                 __atomic_store_n(&g_bb_vmode, (u32)cur_vmode,  __ATOMIC_RELEASE);
+                 bb_resume_worker();
+ 
++                {   /* test 4: ring position where this USB epoch starts */
++                    const u32 en = __atomic_load_n(&g_bb_epb_n, __ATOMIC_RELAXED);
++                    g_bb_epb[en & 15u] = __atomic_load_n(&g_bb_wr, __ATOMIC_ACQUIRE);
++                    __atomic_store_n(&g_bb_epb_n, en + 1u, __ATOMIC_RELEASE);
++                }
+                 u64 t_u0 = now_us();
+                 if (s2_cmd_stream_to_ring(fd, CMD_IQ_FIELD_FM, epoch_bytes, asel, 0u, fm_flags,
+                                           &rsp, 3000) == 0) {
+                     u64 usb_dt_ms = (now_us() - t_u0) / 1000ULL;
+                     __atomic_store_n(&g_bb_usb_ms, (u32)usb_dt_ms, __ATOMIC_RELAXED);
++                    {   /* test 5: holes this epoch = markers the hook emitted for its 6 ms overrun snaps / ring laps / seizes.
++                         * GUARD: a hole still open at the end of the epoch is counted in the epoch where it closes. */
++                        static u32 p_hn;
++                        static u64 p_hs;
++                        const u32 hn = __atomic_load_n(&g_bb_hole_n, __ATOMIC_ACQUIRE);
++                        const u64 hs = g_bb_hole_samps;
++                        __atomic_store_n(&g_bb_hpe, hn - p_hn, __ATOMIC_RELAXED);
++                        __atomic_store_n(&g_bb_hsm, (u32)(hs - p_hs), __ATOMIC_RELAXED);
++                        p_hn = hn; p_hs = hs;
++                    }
+                     u32 cur_pk_iq = (rsp.status >> 16) & 0xffffu;
+ 
+                     /* LNA-aware Closed-loop Hardware RFIC AGC (now unlocks idx=13 +4.9 dB boost for long range!):
+@@ -4076,9 +4382,9 @@ int c_main(int argc, char **argv)
+                     recov_fast_tries = 0u;
+                     last_recov_us = 0ULL;
+                 }
+-            } else if (s2_cmd(fd, CMD_IQ_FIELD_FM, probe_bytes, asel, 0u, (cur_vmode == 1) ? 2u : 32u,
++            } else if (s2_cmd(fd, CMD_IQ_FIELD_FM, probe_bytes, asel, 0u, (cur_vmode == 1) ? (2u | (cp_on ? 64u : 0u)) : (cp_on ? 64u : 32u),
+                               &rsp, g_iq_buf, FM_FIELD_PAL_B, 3000) == 0 && rsp.len > 0u) {
+-                u32 fb_fs = (cur_vmode == 1) ? 7680000u : 10240000u;
++                u32 fb_fs = (cur_vmode == 1) ? 7680000u : (cp_on ? 15360000u : 10240000u);
+                 if (!g_demod_inited || g_demod.sample_rate_hz != fb_fs) {
+                     fm_cvbs_init(&g_demod, fb_fs, cur_vmode != 1);
+                     g_demod_inited = 1;

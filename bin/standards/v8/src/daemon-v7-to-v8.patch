@@ -1,0 +1,21 @@
+diff --git a/sdr/s2_sdr_daemon.c b/sdr/s2_sdr_daemon.c
+index 2ff01fa..a2da7b9 100644
+--- a/sdr/s2_sdr_daemon.c
++++ b/sdr/s2_sdr_daemon.c
+@@ -2086,6 +2086,7 @@ static void load_saved_scan_results(void)
+  * ZERO 2-slot blocking FIFO -> ZERO stale queued fields -> ~25-35 ms glass-to-glass latency! */
+ #define FM_FIELD_PAL_B       315392u              /* 20.53 ms @ 15.36M (>>1 = 157,696 B @ 7.68M) */
+ #define FM_FIELD_NTSC_B      262144u              /* 17.07 ms @ 15.36M (>>1 = 131,072 B @ 7.68M) */
++#define FM_FIELD_NTSC_FLY_B  278528u              /* 18.14 ms @ 15.36M = 34x8192 B = 285.3 NTSC lines (full-field window with fly lead, picture needs 280 lines) */
+ #define FM_FIELD_PAL_10M_B   212992u              /* 20.80 ms @ 10.24M = 26x8192 B = 325.0 PAL lines */
+ #define FM_FIELD_NTSC_10M_B  180224u              /* 17.60 ms @ 10.24M = 22x8192 B = 276.9 NTSC lines */
+ #define FM_EPOCH_PAL_B       1261568u             /* 82.13 ms @ 15.36M */
+@@ -3087,7 +3088,7 @@ static void demod_worker_main(void)
+         u32 cp_on = __atomic_load_n(&g_cp_ready, __ATOMIC_ACQUIRE);
+         u32 field_b = (cur_vmode == 1u)
+                           ? ((g_locked_ntsc ? FM_FIELD_NTSC_B : FM_FIELD_PAL_B) >> 1)
+-                          : (cp_on ? (g_locked_ntsc ? FM_FIELD_NTSC_B : FM_FIELD_PAL_B)
++                          : (cp_on ? (g_locked_ntsc ? FM_FIELD_NTSC_FLY_B : FM_FIELD_PAL_B)
+                                    : (g_locked_ntsc ? FM_FIELD_NTSC_10M_B : FM_FIELD_PAL_10M_B));
+         u64 ep_start = __atomic_load_n(&g_bb_epoch_start_wr, __ATOMIC_ACQUIRE);
+         u64 need_wr  = ep_start + (u64)field_b;
